@@ -155,6 +155,19 @@ private fun parseScheduleOrThrow(input: String, nowMs: Long, zone: ZoneId): Remi
     return Reminder(id, title, body, fireAtMs, wall, payload, actionsJson, lateMinutes, snoozed = false, precision = precision)
 }
 
+/**
+ * `openSettings`' page: null for the app's notification page, "exact_alarms" for Android's "Alarms & reminders"
+ * page. An input that isn't a JSON object, or has no (or a null) `page`, is the notification page, as 0.76
+ * ignored the input; any other `page` is `invalid_input: unknown page` (ADR-0075).
+ */
+fun settingsPage(input: String): Result<String?> {
+    val o = try { JSONObject(input) } catch (e: JSONException) { return Result.success(null) }
+    if (o.isNull("page")) return Result.success(null)
+    val page = o.get("page")
+    return if (page == "exact_alarms") Result.success("exact_alarms")
+    else Result.failure(IllegalArgumentException("invalid_input: unknown page"))
+}
+
 /** The validated, normalised actions array, or null for none. */
 private fun parseActions(v: Any): String? {
     val arr = v as? JSONArray ?: invalid("`actions` must be an array")

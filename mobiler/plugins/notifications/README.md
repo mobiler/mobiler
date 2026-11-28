@@ -23,7 +23,7 @@ stable code, optionally followed by `: <detail>`.
 |---|---|---|
 | `requestPermission` | `""` | `ok` = allowed; output `"granted"` or `"denied"`. On Android 13+ it answers after the user responds to the system prompt (waits up to 60 s); when already decided it answers at once. |
 | `permissionStatus` | `""` | `"granted"`, `"denied"` or `"notDetermined"`. Never prompts. iOS provisional and ephemeral count as `granted`. Android below 13 reports only `granted` or `denied`. |
-| `openSettings` | `""`, or `{"page":"exact_alarms"}` | `ok:true` when the page opened: the app's notification settings (or, with `exact_alarms`, Android's "Alarms & reminders" page), else the app details page as a fallback. `exact_alarms` below Android 12 and on iOS: `ok:false "unsupported"`. |
+| `openSettings` | `""`, or `{"page":"exact_alarms"}` | `ok:true` when the page opened: the app's notification settings (or, with `exact_alarms`, Android's "Alarms & reminders" page), else the app details page as a fallback. `exact_alarms` below Android 12, on iOS, or without `[notifications] exact_alarms`: `ok:false "unsupported…"`. Any other `page`: `invalid_input`; an input without `page` (as before) opens the notification page. |
 | `exactAlarmStatus` | `""` | `"allowed"`, `"denied"` (declared, not granted: `openSettings` with `exact_alarms` helps), `"not_declared"` (`[notifications] exact_alarms` is off) or `"not_needed"` (below Android 12, and iOS). See [Exact timing](#exact-timing-android). |
 | `schedule` | see below | `""`; with `precision`, the timing used: `"exact"` or `"inexact"` |
 | `cancel` | `{"id":7}` | `ok:true`. Removes the pending reminder, a pending snooze of it, the delivered one and its stored entry. |

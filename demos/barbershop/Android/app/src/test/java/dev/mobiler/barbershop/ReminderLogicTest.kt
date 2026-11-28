@@ -303,4 +303,23 @@ class ReminderLogicTest {
         val s = snoozeEntry(null, Reminder.fromJson(r.toJson())!!, now, 5)!!
         assertEquals(Precision.EXACT, s.precision)
     }
+
+    // --- openSettings input (ADR-0075) ---
+
+    @Test fun settingsPageKeepsTheOldInputsOnTheNotificationPage() {
+        // 0.76 ignored openSettings' input: everything without a `page` still opens the notification page.
+        for (input in listOf("", "  ", "{}", """{"page":null}""", "not json", "[1,2]", """{"other":1}""")) {
+            assertNull(input, settingsPage(input).getOrThrow())
+        }
+    }
+
+    @Test fun settingsPageNamesTheExactAlarmPage() {
+        assertEquals("exact_alarms", settingsPage("""{"page":"exact_alarms"}""").getOrThrow())
+    }
+
+    @Test fun settingsPageRejectsAnUnknownPage() {
+        for (input in listOf("""{"page":"alarms"}""", """{"page":1}""", """{"page":"EXACT_ALARMS"}""")) {
+            assertEquals("invalid_input: unknown page", settingsPage(input).exceptionOrNull()?.message)
+        }
+    }
 }

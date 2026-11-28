@@ -110,12 +110,10 @@ enum NotificationsPlugin {
     // `{"page":"exact_alarms"}` names Android's "Alarms & reminders" page, which iOS doesn't have.
     @MainActor
     private static func openSettings(_ input: String) async -> NotifReply {
-        if !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guard let o = ReminderInput.jsonObject(input) else { return NotifReply(false, "invalid_input: not a JSON object") }
-            if let page = ReminderInput.present(o, "page") {
-                guard let p = page as? String, p == "exact_alarms" else { return NotifReply(false, "invalid_input: unknown page") }
-                return NotifReply(false, "unsupported")
-            }
+        // As on Android (settingsPage): no JSON object or no `page` → the notification page, as 0.76 ignored the input.
+        if let o = ReminderInput.jsonObject(input), let page = ReminderInput.present(o, "page") {
+            guard let p = page as? String, p == "exact_alarms" else { return NotifReply(false, "invalid_input: unknown page") }
+            return NotifReply(false, "unsupported")
         }
         guard let url = URL(string: UIApplication.openNotificationSettingsURLString) else {
             return NotifReply(false, "failed: no settings page could be opened")

@@ -4,7 +4,7 @@ Status:        Accepted
 Date decided:  2026-11-28
 Deciding PRs:  #327 (CLI 0.77.0)
 Supersedes:    ADR-0074
-Code anchor:   mobiler/plugins/notifications/android/NotificationReceivers.kt (`armAlarm`, `exactAllowed`, `exactAlarmStatus`, `NotificationExactAlarmReceiver`), mobiler/plugins/notifications/android/NotificationsPlugin.kt (`schedule`, `openSettings`, `handle`), mobiler/plugins/notifications/android/ReminderRegistry.kt (`Precision`, `Reminder.precision`, `parseSchedule`), mobiler/plugins/notifications/ios/NotificationsPlugin.swift, mobiler/plugins/notifications/ios/NotificationsInput.swift, mobiler/plugins/notifications/mobiler-plugin.toml, mobiler/src/exact_alarms.rs, mobiler/src/plugin.rs (`missing_manifest_entries`), mobiler/templates/Android/app/src/main/AndroidManifest.xml (`mobiler:exact-alarms` markers), demos/barbershop (the same plugin, ADR-0015); everything else as listed in ADR-0074's and ADR-0073's `Code anchor:`
+Code anchor:   mobiler/plugins/notifications/android/NotificationReceivers.kt (`armAlarm`, `exactAllowed`, `exactAlarmStatus`, `NotificationExactAlarmReceiver`), mobiler/plugins/notifications/android/NotificationsPlugin.kt (`schedule`, `openSettings`, `handle`), mobiler/plugins/notifications/android/ReminderRegistry.kt (`Precision`, `Reminder.precision`, `parseSchedule`, `settingsPage`), mobiler/plugins/notifications/ios/NotificationsPlugin.swift, mobiler/plugins/notifications/ios/NotificationsInput.swift, mobiler/plugins/notifications/mobiler-plugin.toml, mobiler/src/exact_alarms.rs, mobiler/src/plugin.rs (`missing_manifest_entries`, `manifest_entry_needle`), mobiler/templates/Android/app/src/main/AndroidManifest.xml (`mobiler:exact-alarms` markers), demos/barbershop (the same plugin, ADR-0015); everything else as listed in ADR-0074's and ADR-0073's `Code anchor:`
 Conformance:   xtask/tests/adr_conformance.rs::adr_0075_exact_alarms_are_opt_in_and_honest, xtask/tests/adr_conformance.rs::adr_0073_plugin_declares_rearm_and_marks_every_request, xtask/tests/adr_conformance.rs::adr_0074_android_registry_ops_run_on_the_lane, mobiler/src/exact_alarms.rs::the_template_ships_exact_alarms_off, mobiler/src/exact_alarms.rs::on_declares_the_permission_and_off_restores_the_template, mobiler/src/exact_alarms.rs::missing_markers_refuse_and_write_nothing, mobiler/src/exact_alarms.rs::an_app_with_plugin_permissions_takes_the_block_without_a_conflict, mobiler/src/plugin.rs::drifted_reports_a_missing_manifest_entry, mobiler/src/plugin.rs::add_notifications_inserts_receivers_boot_permission_and_app_launch
 
 ## 1. Context (The Problem)
@@ -60,8 +60,10 @@ The alarm clause is replaced by:
   - `"denied"`: declared but not granted, so the settings page helps;
   - `"not_declared"`: the manifest lacks the permission, so the settings page doesn't help.
 - **Settings page.** `openSettings` with `{"page":"exact_alarms"}` opens `ACTION_REQUEST_SCHEDULE_EXACT_ALARM` for
-  the app, falling back to the app details page. Below API 31 and on iOS it answers `ok:false "unsupported"`. Any
-  other page is `invalid_input: unknown page`. An empty input keeps today's notification page.
+  the app, falling back to the app details page. Below API 31, on iOS, and when the manifest doesn't declare the
+  permission (the page would have no toggle for the app) it answers `ok:false "unsupported"` (with a detail in the
+  last case). Any other `page` is `invalid_input: unknown page`. An input with no `page`, including one that isn't
+  a JSON object, keeps today's notification page, since 0.76 ignored the input (`settingsPage`).
 - **The permission is opt-in per app.** The plugin manifest does not declare `SCHEDULE_EXACT_ALARM`. The template
   manifest ships it switched off between `<!-- mobiler:exact-alarms-begin -->` and
   `<!-- mobiler:exact-alarms-end -->`, **below** the `mobiler:permissions` anchor. `plugin add` inserts
@@ -81,7 +83,10 @@ The alarm clause is replaced by:
   has the plugin.
 - **Plugin drift.** A newly declared manifest entry reaches an app only through `plugin add`. `mobiler upgrade`'s
   drift report now also counts a `manifest_application` entry missing from the app's manifest
-  (`missing_manifest_entries`), so such an app is told to re-run `mobiler plugin add notifications`.
+  (`missing_manifest_entries`), so such an app is told to re-run `mobiler plugin add notifications`. "Missing" is
+  exactly the test `plugin add` inserts by (`manifest_entry_needle`: the entry's `android:name` value in live
+  text), so an entry the app rewrote (a fully qualified name, other quoting) counts as present, and following the
+  advice never duplicates one.
 
 ### 2.1. Refutation Conditions
 
@@ -151,6 +156,12 @@ The replacement in §2, with everything else from ADR-0074 and ADR-0073 unchange
 - Dropping `&& exactAllowed(ctx)` from `armAlarm` failed it (same message).
 - Making `schedule` reply `used.wire` always failed it ("schedule must reply \"\" without precision and the timing
   used with it").
+- Before `openSettings` refused the exact-alarm page for an undeclared permission, the guard assertion in
+  `adr_0075_exact_alarms_are_opt_in_and_honest` failed ("must refuse the exact-alarm page when SCHEDULE_EXACT_ALARM
+  isn't declared").
+- Matching drift by the literal `android:name="<name>"` instead of `manifest_entry_needle` failed
+  `drifted_reports_a_missing_manifest_entry` ("a rewritten entry is not drift").
+- (JVM, by hand) Making `settingsPage` refuse an input that isn't a JSON object failed `ReminderLogicTest`.
 - Before the API 31 guard in `NotificationExactAlarmReceiver` existed (the final review found an app on Android
   8–11 could send the unprotected action), the test's guard assertion failed ("must ignore the broadcast below
   Android 12, where any app can send it").

@@ -2188,6 +2188,13 @@ fn adr_0075_exact_alarms_are_opt_in_and_honest() {
         "ADR-0075: NotificationExactAlarmReceiver must ignore the broadcast below Android 12, where any app can send it"
     );
 
+    // The exact-alarm page has no toggle for an app that doesn't declare the permission: say so instead of `ok:true`.
+    let open_settings = squash(fn_body(&plugin, "private fun openSettings(").expect("openSettings"));
+    assert!(
+        open_settings.contains("if (exactAlarmStatus(application) == \"not_declared\") return PluginResponse(false, \"unsupported: "),
+        "ADR-0075: openSettings must refuse the exact-alarm page when SCHEDULE_EXACT_ALARM isn't declared"
+    );
+
     // iOS: the same reply rule.
     let ios = live_code(&read("mobiler/plugins/notifications/ios/NotificationsPlugin.swift"));
     assert!(

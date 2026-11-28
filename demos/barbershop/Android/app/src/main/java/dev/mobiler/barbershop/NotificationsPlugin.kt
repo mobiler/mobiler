@@ -33,7 +33,8 @@ import org.json.JSONObject
 //   requestPermission: ""     → ok = allowed, "granted" | "denied" (Android 13+: after the user answers)
 //   permissionStatus: ""      → ok:true, "granted" | "denied" | "notDetermined" (never prompts)
 //   openSettings: "" | {"page":"exact_alarms"} → ok:true when the app's notification (or exact-alarm) settings
-//                             page opened; the exact-alarm page below Android 12 → ok:false "unsupported"
+//                             page opened; the exact-alarm page below Android 12, or without SCHEDULE_EXACT_ALARM
+//                             declared → ok:false "unsupported…"; another `page` → invalid_input
 //   exactAlarmStatus: ""      → ok:true, "allowed" | "denied" | "not_declared" | "not_needed" (ADR-0075)
 //   schedule: {"id":7,"title":"…","body":"…", "at":"YYYY-MM-DD HH:MM" | "after_seconds":N,
 //              "payload"?:"…","actions"?:[…],"late_minutes"?:1440,"precision"?:"inexact"|"exact"}
@@ -155,22 +156,18 @@ class NotificationsPlugin(private val application: android.app.Application) : Mo
     // The app's notification settings page (Android 8+), or with {"page":"exact_alarms"} its "Alarms &
     // reminders" page (Android 12+); else the app details page.
     private fun openSettings(input: String): PluginResponse {
-        val page = if (input.isBlank()) null else {
-            val o = try { JSONObject(input) } catch (e: JSONException) {
-                return PluginResponse(false, "invalid_input: not a JSON object")
-            }
-            if (o.isNull("page")) null else o.get("page") as? String
-                ?: return PluginResponse(false, "invalid_input: unknown page")
-        }
+        val page = settingsPage(input).getOrElse { return PluginResponse(false, it.message ?: "invalid_input") }
         val ctx = MobilerActivity.current?.get() ?: application
         val pkg = Uri.fromParts("package", application.packageName, null)
         val first = when (page) {
             null -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, application.packageName)
             "exact_alarms" -> {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return PluginResponse(false, "unsupported")
+                // Without the permission in the manifest the page has no toggle for this app.
+                if (exactAlarmStatus(application) == "not_declared") return PluginResponse(false, "unsupported: SCHEDULE_EXACT_ALARM is not declared (mobiler.toml [notifications] exact_alarms)")
                 Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg)
             }
-            else -> return PluginResponse(false, "invalid_input: unknown page")
+            else -> return PluginResponse(false, "invalid_input: unknown page") // settingsPage already refused it
         }
         val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
         for (intent in listOf(first, details)) {
