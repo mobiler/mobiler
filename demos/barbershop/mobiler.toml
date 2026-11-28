@@ -16,3 +16,7 @@ logo_size = 120
 # shows it. (Not the whole assets/ folder: that also holds the font and splash sources above.)
 [assets]
 dir = "assets/bundled"
+
+# Exact reminder timing on Android (`notifications` "precision": "exact"): declares SCHEDULE_EXACT_ALARM.
+[notifications]
+exact_alarms = true

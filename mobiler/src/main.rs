@@ -7,6 +7,7 @@ mod dev;
 mod fonts;
 mod fsguard;
 mod icon;
+mod exact_alarms;
 mod local_network;
 mod lockcheck;
 mod display_name;
@@ -103,6 +104,11 @@ enum Command {
         #[command(subcommand)]
         cmd: DeepLinksCmd,
     },
+    /// Android exact reminder alarms from `mobiler.toml` `[notifications] exact_alarms` (synced automatically by build/dev).
+    ExactAlarms {
+        #[command(subcommand)]
+        cmd: ExactAlarmsCmd,
+    },
     /// iOS local-network loads from `mobiler.toml` `[ios] local_network` (synced automatically by build/dev).
     LocalNetwork {
         #[command(subcommand)]
@@ -153,6 +159,12 @@ enum SplashCmd {
 #[derive(Subcommand)]
 enum AssetsCmd {
     /// Set the Android, iOS and web shells up to bundle the `[assets] dir` folder (idempotent).
+    Sync,
+}
+
+#[derive(Subcommand)]
+enum ExactAlarmsCmd {
+    /// Switch Android's SCHEDULE_EXACT_ALARM line on or off per `[notifications] exact_alarms` (idempotent).
     Sync,
 }
 
@@ -221,6 +233,13 @@ fn main() -> std::process::ExitCode {
             }
         },
         Command::Assets { cmd: AssetsCmd::Sync } => match assets::run_sync_cli() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                std::process::ExitCode::FAILURE
+            }
+        },
+        Command::ExactAlarms { cmd: ExactAlarmsCmd::Sync } => match exact_alarms::run_sync_cli() {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("error: {e:#}");

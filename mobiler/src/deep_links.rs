@@ -19,7 +19,7 @@ pub(crate) const YML_BEGIN: &str = "# mobiler:deep-links-begin";
 pub(crate) const YML_END: &str = "# mobiler:deep-links-end";
 
 /// How a switched-off line is written. The `off:` tag tells our comments from the app's own.
-const XML_OFF: (&str, &str) = ("<!-- off: ", " -->");
+pub(crate) const XML_OFF: (&str, &str) = ("<!-- off: ", " -->");
 const YML_OFF: (&str, &str) = ("# off: ", "");
 
 #[derive(Deserialize, Default)]
@@ -108,7 +108,7 @@ fn live_outside(text: &str, begin: &str, end: &str, off: (&str, &str)) -> bool {
 }
 
 /// `text` with every `<!-- … -->` removed (an unclosed comment runs to the end).
-fn strip_xml_comments(text: &str) -> String {
+pub(crate) fn strip_xml_comments(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("<!--") {
