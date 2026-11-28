@@ -2181,6 +2181,12 @@ fn adr_0075_exact_alarms_are_opt_in_and_honest() {
         on_grant.contains("AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) { rearmAll(context, System.currentTimeMillis())"),
         "ADR-0075: a granted permission must re-arm the registry"
     );
+    // The action is a protected broadcast only from Android 12; below that any app could send it to this exported
+    // receiver and force a re-arm pass, so the receiver ignores it there (it never legitimately arrives).
+    assert!(
+        on_grant.contains("if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return"),
+        "ADR-0075: NotificationExactAlarmReceiver must ignore the broadcast below Android 12, where any app can send it"
+    );
 
     // iOS: the same reply rule.
     let ios = live_code(&read("mobiler/plugins/notifications/ios/NotificationsPlugin.swift"));

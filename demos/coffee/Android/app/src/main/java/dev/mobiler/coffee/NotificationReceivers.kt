@@ -291,6 +291,9 @@ class NotificationRearmReceiver : BroadcastReceiver() {
 // one. rearmDecision arms every future reminder whether or not its alarm is alive (ADR-0075).
 class NotificationExactAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // The action is a protected (system-only) broadcast from Android 12; below that any app could send it to
+        // this exported receiver and force a re-arm pass. It never legitimately arrives there, so ignore it.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         if (intent.action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) {
             rearmAll(context, System.currentTimeMillis())
         }

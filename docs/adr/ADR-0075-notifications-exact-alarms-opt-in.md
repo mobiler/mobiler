@@ -72,7 +72,9 @@ The alarm clause is replaced by:
   when off.
 - **`USE_EXACT_ALARM` is never declared** by the template, the plugin or the CLI.
 - **On grant,** a new receiver, `NotificationExactAlarmReceiver` (exported only for
-  `android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED`), calls `rearmAll`. `rearmDecision` arms every
+  `android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED`), calls `rearmAll`. Below Android 12 it
+  returns at once: the action is a protected, system-only broadcast only from API 31, so on older releases any app
+  could otherwise send it to force a re-arm pass. `rearmDecision` arms every
   future reminder whether its alarm is alive or not, so each reminder that asked for exact timing replaces its
   inexact alarm. It is a new receiver, not an action on `NotificationRearmReceiver`, because `plugin add` matches
   manifest entries by `android:name`: an action added to an existing entry would never reach an app that already
@@ -149,6 +151,9 @@ The replacement in §2, with everything else from ADR-0074 and ADR-0073 unchange
 - Dropping `&& exactAllowed(ctx)` from `armAlarm` failed it (same message).
 - Making `schedule` reply `used.wire` always failed it ("schedule must reply \"\" without precision and the timing
   used with it").
+- Before the API 31 guard in `NotificationExactAlarmReceiver` existed (the final review found an app on Android
+  8–11 could send the unprotected action), the test's guard assertion failed ("must ignore the broadcast below
+  Android 12, where any app can send it").
 - Removing the `rearmAll` call from `NotificationExactAlarmReceiver` failed it ("a granted permission must re-arm
   the registry").
 - `sync` returning an empty report failed every `exact_alarms.rs` test except `no_android_shell_is_left_alone`
