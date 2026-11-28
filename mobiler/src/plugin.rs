@@ -228,9 +228,7 @@ fn add_at(root: &Path, source: &str) -> Result<()> {
             report(insert_before(root, &gradle_proj, "mobiler:gradle-plugins-classpath", &proj_line, &needle)?, "Android Gradle plugin (project)");
         }
         for xml in &a.manifest_application {
-            // Idempotency key: the snippet's android:name (unique per receiver/service/provider),
-            // falling back to the trimmed snippet if it has none.
-            let needle = manifest_name(xml).unwrap_or_else(|| xml.trim().to_string());
+            let needle = manifest_entry_needle(xml);
             report(insert_before(root, &manifest_xml, "mobiler:manifest-application", xml.trim(), &needle)?, "Android manifest entry");
         }
     }
@@ -424,16 +422,21 @@ fn missing_permissions(root: &Path, manifest: &Manifest) -> bool {
 }
 
 /// Whether the app's manifest lacks (as live markup) a `manifest_application` entry this plugin declares,
-/// matched as `plugin add` matches it: by its `android:name`, else by the whole trimmed snippet.
+/// by exactly the test `plugin add` inserts by (`manifest_entry_needle` in live text). So drift is reported only
+/// when re-adding would insert the entry: an entry the app rewrote (a fully qualified name, other quoting) counts
+/// as present, and following the advice never duplicates one.
 fn missing_manifest_entries(root: &Path, manifest: &Manifest) -> bool {
     let Some(a) = &manifest.android else { return false };
     let path = root.join("Android/app/src/main/AndroidManifest.xml");
     let Ok(content) = fs::read_to_string(&path) else { return false };
     let live = without_comments(&path, &content);
-    a.manifest_application.iter().any(|xml| match manifest_name(xml) {
-        Some(name) => !live.contains(&format!("android:name=\"{name}\"")),
-        None => !live.contains(xml.trim()),
-    })
+    a.manifest_application.iter().any(|xml| !live.contains(&manifest_entry_needle(xml)))
+}
+
+/// The idempotency key `plugin add` matches a `manifest_application` entry by: its `android:name` value
+/// (unique per receiver/service/provider), else the trimmed snippet.
+fn manifest_entry_needle(xml: &str) -> String {
+    manifest_name(xml).unwrap_or_else(|| xml.trim().to_string())
 }
 
 /// How many of the app's lines (`on_disk`) also appear in one shipped variant's body.
@@ -1021,6 +1024,19 @@ mod test {
 
         fs::write(&path, &full).unwrap();
         assert!(!drifted(&root, &subs).contains(&"notifications".to_string()), "restored → clean again");
+
+        // An entry the app rewrote (fully qualified name, single quotes) is still the entry: `plugin add` would skip
+        // it, so drift must not ask for a re-add that would only duplicate it.
+        let rewritten = full
+            .replace("android:name=\".NotificationActionReceiver\"", "android:name=\"dev.mobiler.demo.NotificationActionReceiver\"")
+            .replace("android:name=\".NotificationReceiver\"", "android:name='.NotificationReceiver'");
+        assert_ne!(rewritten, full);
+        fs::write(&path, &rewritten).unwrap();
+        assert!(!drifted(&root, &subs).contains(&"notifications".to_string()), "a rewritten entry is not drift");
+        with_local_bridge(&root);
+        add_at(&root, "notifications").unwrap();
+        let after = fs::read_to_string(&path).unwrap();
+        assert_eq!(after.matches("NotificationActionReceiver").count(), 1, "plugin add doesn't duplicate it either");
         let _ = fs::remove_dir_all(&root);
     }
 
