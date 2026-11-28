@@ -10,6 +10,11 @@
 #   cx.plugin("notifications", "listPending", "", |r| Msg::Pending(r.output))
 #   cx.plugin("notifications", "permissionStatus", "", |r| Msg::NotifStatus(r.output))
 #   cx.plugin("notifications", "openSettings", "", |_| Msg::Noop)
+#   cx.plugin("notifications", "schedule",
+#             r#"{"id":3,"title":"Stand up","body":"now","at":"2026-12-01 10:15","precision":"exact"}"#,
+#             |r| Msg::Timing(r.output))   // "exact" | "inexact" (Android; needs [notifications] exact_alarms)
+#   cx.plugin("notifications", "exactAlarmStatus", "", |r| Msg::Exact(r.output))  // allowed|denied|not_declared|not_needed
+#   cx.plugin("notifications", "openSettings", r#"{"page":"exact_alarms"}"#, |_| Msg::Noop)
 #   cx.subscribe("notif", "notifications", "events", "", |r| Msg::NotifEvent(r))  // opened/snoozed/dismissed
 #
 # Install:  mobiler plugin add notifications
@@ -27,10 +32,14 @@ permissions = ["android.permission.POST_NOTIFICATIONS", "android.permission.RECE
 # persisted reminders after a reboot, an app update and a time or time-zone change; it is exported
 # only for those system broadcasts. NotificationActionReceiver handles a reminder's snooze button and its
 # swipe-away (delete intent) natively, with no live app process; only this app's PendingIntents reach it.
+# NotificationExactAlarmReceiver re-arms the reminders when the user grants exact alarms, so a reminder asked
+# for with "precision":"exact" becomes exact at once; exported only for that system broadcast (ADR-0075).
+# SCHEDULE_EXACT_ALARM itself is not listed here: mobiler.toml `[notifications] exact_alarms = true` declares it.
 manifest_application = [
   '<receiver android:name=".NotificationReceiver" android:exported="false"/>',
   '<receiver android:name=".NotificationActionReceiver" android:exported="false"/>',
   '<receiver android:name=".NotificationRearmReceiver" android:exported="true"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/><action android:name="android.intent.action.TIMEZONE_CHANGED"/><action android:name="android.intent.action.TIME_SET"/></intent-filter></receiver>',
+  '<receiver android:name=".NotificationExactAlarmReceiver" android:exported="true"><intent-filter><action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"/></intent-filter></receiver>',
 ]
 
 [ios]

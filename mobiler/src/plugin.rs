@@ -1103,7 +1103,7 @@ mod test {
         with_local_bridge(&root);
         add_at(&root, "notifications").unwrap();
         let manifest = read(&root, "Android/app/src/main/AndroidManifest.xml");
-        for r in ["NotificationReceiver", "NotificationActionReceiver", "NotificationRearmReceiver"] {
+        for r in ["NotificationReceiver", "NotificationActionReceiver", "NotificationRearmReceiver", "NotificationExactAlarmReceiver"] {
             assert!(manifest.contains(&format!("android:name=\".{r}\"")), "{r}: {manifest}");
         }
         assert!(manifest.contains("android.permission.RECEIVE_BOOT_COMPLETED"), "{manifest}");
