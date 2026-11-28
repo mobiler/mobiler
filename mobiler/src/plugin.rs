@@ -367,8 +367,9 @@ pub(crate) fn drifted(root: &Path, subs: &Subs) -> Vec<String> {
                 (dst.clone(), shipped, fs::read_to_string(dst).ok())
             })
             .collect();
-        let missing_permission = missing_permissions(root, &manifest);
-        candidates.push((name, files, missing_permission));
+        // A permission or a manifest entry (receiver, service) the plugin now declares but the app lacks.
+        let missing_in_manifest = missing_permissions(root, &manifest) || missing_manifest_entries(root, &manifest);
+        candidates.push((name, files, missing_in_manifest));
     }
 
     // Some alternatives register identical lines too (`geolocation` / `geolocation-fused`), so both
@@ -387,7 +388,7 @@ pub(crate) fn drifted(root: &Path, subs: &Subs) -> Vec<String> {
             .sum()
     };
     let mut drifted = Vec::new();
-    for (name, files, missing_permission) in &candidates {
+    for (name, files, missing_in_manifest) in &candidates {
         let beaten = candidates.iter().any(|(other, other_files, _)| {
             let shared: Vec<&PathBuf> =
                 files.iter().map(|(d, _, _)| d).filter(|d| other_files.iter().any(|(o, _, _)| o == *d)).collect();
@@ -404,8 +405,9 @@ pub(crate) fn drifted(root: &Path, subs: &Subs) -> Vec<String> {
             _ => false,
         });
         // A permission the plugin now declares but the app's manifest lacks (bluetooth's legacy pair
-        // for Android 8–11) is drift too: re-adding the plugin inserts it.
-        if stale || *missing_permission {
+        // for Android 8–11), or a receiver it now declares (notifications' exact-alarm receiver), is
+        // drift too: re-adding the plugin inserts it.
+        if stale || *missing_in_manifest {
             drifted.push(name.clone());
         }
     }
@@ -419,6 +421,19 @@ fn missing_permissions(root: &Path, manifest: &Manifest) -> bool {
     let Ok(content) = fs::read_to_string(&path) else { return false };
     let live = without_comments(&path, &content);
     a.permissions.iter().any(|p| !live.contains(&format!("android:name=\"{}\"", permission_line(p).0)))
+}
+
+/// Whether the app's manifest lacks (as live markup) a `manifest_application` entry this plugin declares,
+/// matched as `plugin add` matches it: by its `android:name`, else by the whole trimmed snippet.
+fn missing_manifest_entries(root: &Path, manifest: &Manifest) -> bool {
+    let Some(a) = &manifest.android else { return false };
+    let path = root.join("Android/app/src/main/AndroidManifest.xml");
+    let Ok(content) = fs::read_to_string(&path) else { return false };
+    let live = without_comments(&path, &content);
+    a.manifest_application.iter().any(|xml| match manifest_name(xml) {
+        Some(name) => !live.contains(&format!("android:name=\"{name}\"")),
+        None => !live.contains(xml.trim()),
+    })
 }
 
 /// How many of the app's lines (`on_disk`) also appear in one shipped variant's body.
@@ -982,6 +997,30 @@ mod test {
             !drifted(&root, &subs).contains(&"battery".to_string()),
             "`plugin add` refreshes the body and clears the drift"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A receiver a newer plugin declares (notifications' exact-alarm receiver, ADR-0075) reaches an app only
+    /// through `plugin add`, which inserts it by name. An app with fresh sources but without the entry
+    /// would compile and never get the broadcast, so the missing entry is drift too.
+    #[test]
+    fn drifted_reports_a_missing_manifest_entry() {
+        let root = skeleton();
+        let subs = Subs::from_app_root(&root).unwrap();
+        with_local_bridge(&root);
+        add_at(&root, "notifications").unwrap();
+        assert!(!drifted(&root, &subs).contains(&"notifications".to_string()), "fresh install is clean");
+
+        let path = root.join("Android/app/src/main/AndroidManifest.xml");
+        let full = fs::read_to_string(&path).unwrap();
+        let without: String =
+            full.split_inclusive('\n').filter(|l| !l.contains("android:name=\".NotificationActionReceiver\"")).collect();
+        assert_ne!(without, full, "the receiver line was there to remove");
+        fs::write(&path, &without).unwrap();
+        assert!(drifted(&root, &subs).contains(&"notifications".to_string()), "a missing receiver is drift");
+
+        fs::write(&path, &full).unwrap();
+        assert!(!drifted(&root, &subs).contains(&"notifications".to_string()), "restored → clean again");
         let _ = fs::remove_dir_all(&root);
     }
 
