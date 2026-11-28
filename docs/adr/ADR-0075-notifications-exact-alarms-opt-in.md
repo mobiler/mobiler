@@ -5,7 +5,7 @@ Date decided:  2026-11-28
 Deciding PRs:  #327 (CLI 0.77.0)
 Supersedes:    ADR-0074
 Code anchor:   mobiler/plugins/notifications/android/NotificationReceivers.kt (`armAlarm`, `exactAllowed`, `exactAlarmStatus`, `NotificationExactAlarmReceiver`), mobiler/plugins/notifications/android/NotificationsPlugin.kt (`schedule`, `openSettings`, `handle`), mobiler/plugins/notifications/android/ReminderRegistry.kt (`Precision`, `Reminder.precision`, `parseSchedule`), mobiler/plugins/notifications/ios/NotificationsPlugin.swift, mobiler/plugins/notifications/ios/NotificationsInput.swift, mobiler/plugins/notifications/mobiler-plugin.toml, mobiler/src/exact_alarms.rs, mobiler/src/plugin.rs (`missing_manifest_entries`), mobiler/templates/Android/app/src/main/AndroidManifest.xml (`mobiler:exact-alarms` markers), demos/barbershop (the same plugin, ADR-0015); everything else as listed in ADR-0074's and ADR-0073's `Code anchor:`
-Conformance:   xtask/tests/adr_conformance.rs::adr_0075_exact_alarms_are_opt_in_and_honest, xtask/tests/adr_conformance.rs::adr_0073_plugin_declares_rearm_and_marks_every_request, xtask/tests/adr_conformance.rs::adr_0074_android_registry_ops_run_on_the_lane, mobiler/src/exact_alarms.rs::the_template_ships_exact_alarms_off, mobiler/src/exact_alarms.rs::on_declares_the_permission_and_off_restores_the_template, mobiler/src/exact_alarms.rs::missing_markers_refuse_and_write_nothing, mobiler/src/plugin.rs::drifted_reports_a_missing_manifest_entry, mobiler/src/plugin.rs::add_notifications_inserts_receivers_boot_permission_and_app_launch
+Conformance:   xtask/tests/adr_conformance.rs::adr_0075_exact_alarms_are_opt_in_and_honest, xtask/tests/adr_conformance.rs::adr_0073_plugin_declares_rearm_and_marks_every_request, xtask/tests/adr_conformance.rs::adr_0074_android_registry_ops_run_on_the_lane, mobiler/src/exact_alarms.rs::the_template_ships_exact_alarms_off, mobiler/src/exact_alarms.rs::on_declares_the_permission_and_off_restores_the_template, mobiler/src/exact_alarms.rs::missing_markers_refuse_and_write_nothing, mobiler/src/exact_alarms.rs::an_app_with_plugin_permissions_takes_the_block_without_a_conflict, mobiler/src/plugin.rs::drifted_reports_a_missing_manifest_entry, mobiler/src/plugin.rs::add_notifications_inserts_receivers_boot_permission_and_app_launch
 
 ## 1. Context (The Problem)
 
@@ -64,7 +64,9 @@ The alarm clause is replaced by:
   other page is `invalid_input: unknown page`. An empty input keeps today's notification page.
 - **The permission is opt-in per app.** The plugin manifest does not declare `SCHEDULE_EXACT_ALARM`. The template
   manifest ships it switched off between `<!-- mobiler:exact-alarms-begin -->` and
-  `<!-- mobiler:exact-alarms-end -->`. `mobiler.toml` `[notifications] exact_alarms = true` switches it on, and
+  `<!-- mobiler:exact-alarms-end -->`, **below** the `mobiler:permissions` anchor. `plugin add` inserts
+  permissions right above that anchor, so a block placed there too would give every app with a plugin
+  permission an upgrade conflict on its manifest. `mobiler.toml` `[notifications] exact_alarms = true` switches it on, and
   `false` or no key switches it off. `mobiler exact-alarms sync`, `build` and `dev` apply the setting, as ADR-0051
   and ADR-0064 do for theirs. An app without the markers gets a warning and nothing written when on, and silence
   when off.
@@ -86,7 +88,8 @@ The alarm clause is replaced by:
   - **Validation Metric:** `adr_0075_exact_alarms_are_opt_in_and_honest` (template live text, plugin permissions,
     every plugin source), `the_template_ships_exact_alarms_off`,
     `on_declares_the_permission_and_off_restores_the_template` (on/off round trip back to the template bytes),
-    `missing_markers_refuse_and_write_nothing`.
+    `missing_markers_refuse_and_write_nothing`, `an_app_with_plugin_permissions_takes_the_block_without_a_conflict`
+    (a pre-0.77 manifest with plugin permissions 3-way merges the block cleanly).
 - **Condition 2 — honest timing.** `armAlarm` arms exact only for an exact reminder while allowed, inside a
   `SecurityException` catch, with the inexact alarm as the fallback that returns `INEXACT`. `schedule` replies `""`
   without precision and the timing used with it. iOS replies the same way.
@@ -150,6 +153,9 @@ The replacement in §2, with everything else from ADR-0074 and ADR-0073 unchange
   the registry").
 - `sync` returning an empty report failed every `exact_alarms.rs` test except `no_android_shell_is_left_alone`
   (written before the implementation: RED, then GREEN).
+- Placing the block right after the `VIBRATE` line (above the anchor, its first position on this branch) failed
+  `an_app_with_plugin_permissions_takes_the_block_without_a_conflict` (the merge conflicted). It was found when
+  `mobiler upgrade --apply` left `demos/coffee`, which has the notifications plugin, with a manifest conflict.
 - Before `missing_manifest_entries` existed, `drifted_reports_a_missing_manifest_entry` failed ("a missing receiver
   is drift").
 - (JVM, by hand) Making `Reminder.fromJson` ignore `precision` failed `ReminderLogicTest`.
