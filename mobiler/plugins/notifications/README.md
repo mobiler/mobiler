@@ -23,8 +23,9 @@ stable code, optionally followed by `: <detail>`.
 |---|---|---|
 | `requestPermission` | `""` | `ok` = allowed; output `"granted"` or `"denied"`. On Android 13+ it answers after the user responds to the system prompt (waits up to 60 s); when already decided it answers at once. |
 | `permissionStatus` | `""` | `"granted"`, `"denied"` or `"notDetermined"`. Never prompts. iOS provisional and ephemeral count as `granted`. Android below 13 reports only `granted` or `denied`. |
-| `openSettings` | `""` | `ok:true` when the page opened: the app's notification settings, or the app details page as a fallback. |
-| `schedule` | see below | `""` |
+| `openSettings` | `""`, or `{"page":"exact_alarms"}` | `ok:true` when the page opened: the app's notification settings (or, with `exact_alarms`, Android's "Alarms & reminders" page), else the app details page as a fallback. `exact_alarms` below Android 12 and on iOS: `ok:false "unsupported"`. |
+| `exactAlarmStatus` | `""` | `"allowed"`, `"denied"` (declared, not granted: `openSettings` with `exact_alarms` helps), `"not_declared"` (`[notifications] exact_alarms` is off) or `"not_needed"` (below Android 12, and iOS). See [Exact timing](#exact-timing-android). |
+| `schedule` | see below | `""`; with `precision`, the timing used: `"exact"` or `"inexact"` |
 | `cancel` | `{"id":7}` | `ok:true`. Removes the pending reminder, a pending snooze of it, the delivered one and its stored entry. |
 | `cancelAll` | `""` | `ok:true`. Every pending reminder and snooze, and every delivered reminder **this plugin created**. |
 | `listPending` | `""` | `[{"id":7,"fire_at":"YYYY-MM-DD HH:MM:SS","snoozed":false}]`, sorted by `fire_at`, device-local time; `[]` when none. |
@@ -41,7 +42,8 @@ behind), `pending_limit` (iOS only, see below), `unsupported` (an op or stream t
  "payload": "opaque, up to 1024 bytes",
  "actions": [{"id":"snooze","label":"Snooze 10 min","kind":"snooze","snooze_minutes":10},
              {"id":"open","label":"Open","kind":"open"}],
- "late_minutes": 30}
+ "late_minutes": 30,
+ "precision": "exact"}
 ```
 
 - **`id`**: an integer in 1..=2147483647. Scheduling an existing id **replaces** it, which also cancels a
@@ -58,6 +60,9 @@ behind), `pending_limit` (iOS only, see below), `unsupported` (an op or stream t
 - **`late_minutes`**: 0..=10080, default 1440. How late a reminder found overdue during a **re-arm** may
   still be posted (see Android below). It never applies when the alarm itself fires, so a delayed alarm
   is never dropped.
+- **`precision`**: `"inexact"` (the default) or `"exact"`; anything else is `invalid_input`. Without it the
+  reply is `""` as before; with it the reply is the timing actually used. See
+  [Exact timing](#exact-timing-android).
 - A tap on the notification body always opens the app, with or without an `open` action.
 - With no `actions`, `payload` or `late_minutes` the request is the original reminder. Two inputs the
   old plugin accepted are now `invalid_input`: an `id` given as a string (`"7"`), and a request with
@@ -112,9 +117,40 @@ over the limit fails with `pending_limit: 64 pending notifications on iOS` and a
 replacing an id or a snooze never counts as new. Android has no limit. Re-planning on launch is also
 what restores reminders after an Android force-stop.
 
+## Exact timing (Android)
+
+By default a reminder is armed **inexact** on Android, and Android may deliver it as late as about 75% of
+the time until it fires: a 16:00 reminder armed at 15:32 can arrive at 16:19. For reminders where that
+matters (every 30 minutes, medication, an appointment), opt in:
+
+1. In `mobiler.toml`:
+   ```toml
+   [notifications]
+   exact_alarms = true   # declares SCHEDULE_EXACT_ALARM in the Android manifest
+   ```
+   `mobiler build`, `mobiler dev` and `mobiler exact-alarms sync` switch the manifest line on (or back
+   off). An app made before CLI 0.77 gets the line's markers from `mobiler upgrade --apply`.
+2. Schedule with `"precision": "exact"`. The reply says what you got: `"exact"`, or `"inexact"` when exact
+   alarms aren't allowed right now (the reminder still fires, just with inexact timing).
+3. Check `exactAlarmStatus` and, when it is `"denied"`, explain why and offer
+   `openSettings` with `{"page":"exact_alarms"}`.
+
+What to expect:
+- **Android 14+:** exact alarms start **denied** on a new install; the user grants them under "Alarms &
+  reminders". Android 12–13 grant them at install. Below 12 they need no permission (`"not_needed"`).
+- **Granting** re-arms every pending reminder that asked for `exact`, so it becomes exact at once.
+- **Revoking** kills the app and Android drops its exact alarms; those reminders **don't fire until the app
+  is next opened**, when plugin init re-arms them inexact (and `late_minutes` covers the missed ones).
+- Every re-arm (reboot, update, time change, snooze) checks again, so a reminder is exact whenever it may be.
+- Doze still spaces an app's exact alarms about 9 minutes apart while the device is idle.
+- `USE_EXACT_ALARM` is not offered: Google Play allows it only for alarm-clock and calendar apps.
+- **iOS** reminders already fire on time: `"precision"` is accepted, the reply is `"exact"`, and
+  `exactAlarmStatus` is `"not_needed"`.
+
 ## Platform differences
 
-- **Android:** `AlarmManager` (`setAndAllowWhileIdle`, inexact, no exact-alarm permission) fires a
+- **Android:** `AlarmManager` (`setAndAllowWhileIdle`, inexact, no exact-alarm permission; `setExactAndAllowWhileIdle`
+  for a `"precision": "exact"` reminder while allowed, see [Exact timing](#exact-timing-android)) fires a
   statically declared receiver, so it works with no live process. Reminders are stored in a registry
   (SharedPreferences `mobiler_notifications`) and **re-armed after a reboot, an app update, a time or
   time-zone change, and plugin init**. `schedule`, `cancel`, `cancelAll`, `listPending` and
@@ -123,7 +159,7 @@ what restores reminders after an Android force-stop.
   (fly east with an afternoon of reminders and only those within `late_minutes` are posted, at once).
   The one exception is an overdue reminder whose alarm is still set and whose time did not move: it is
   merely late (Doze) and fires as soon as the system allows. Needs `POST_NOTIFICATIONS` (API 33+) and
-  `RECEIVE_BOOT_COMPLETED`; the plugin adds both and the three receivers.
+  `RECEIVE_BOOT_COMPLETED`; the plugin adds both and the four receivers.
   **Force-stop** cancels every alarm and blocks the receivers until the user opens the app again; plugin
   init then re-arms them, which is why you re-plan on launch. That re-arm posts, with sound, every
   reminder missed while stopped that is within `late_minutes` (by default up to a day's worth), just

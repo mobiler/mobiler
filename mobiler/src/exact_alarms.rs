@@ -250,6 +250,23 @@ mod test {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// `mobiler upgrade` 3-way merges the manifest. An app from before the markers whose manifest got plugin
+    /// permissions (`plugin add` inserts them right above `mobiler:permissions`) must take the new block without
+    /// a conflict: placed above the anchor, every such app (the notifications plugin's own users first) got one.
+    #[test]
+    fn an_app_with_plugin_permissions_takes_the_block_without_a_conflict() {
+        let new = template();
+        let start = new.find("\n    <!-- Exact reminder timing").expect("block comment");
+        let end = new.find(XML_END).expect("end marker") + XML_END.len() + 1;
+        let base = format!("{}{}", &new[..start], &new[end..]);
+        assert!(!base.contains("exact-alarms"), "the pre-0.77 template has no block");
+        let anchor = "    <!-- mobiler:permissions";
+        let perms = "    <uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" />\n    <uses-permission android:name=\"android.permission.RECEIVE_BOOT_COMPLETED\" />\n";
+        let app = base.replacen(anchor, &format!("{perms}{anchor}"), 1);
+        let merged = diffy::merge(&base, &app, &new).expect("merges without a conflict");
+        assert!(merged.contains(perms) && merged.contains(XML_BEGIN), "both the app's permissions and the block land");
+    }
+
     #[test]
     fn no_android_shell_is_left_alone() {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);

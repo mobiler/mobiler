@@ -23,6 +23,7 @@ Install it with `cargo install mobiler`. Run the app commands from the app root 
 | `mobiler assets sync` | Applies `[assets]`: bundles a folder for `asset:` images. |
 | `mobiler deep-links sync` | Applies `[deep_links]`. |
 | `mobiler local-network sync` | Applies `[ios] local_network`. |
+| `mobiler exact-alarms sync` | Applies `[notifications] exact_alarms`. |
 
 `build`, `dev` and `watch` run the sync commands first, so you rarely call them yourself. See
 [mobiler.toml options](/guides/configuration/).

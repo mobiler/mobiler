@@ -52,6 +52,7 @@ mobiler icon sync       # generate the launcher icon from mobiler.toml [icon] (b
 mobiler assets sync     # point the shells at the mobiler.toml [assets] folder (build/dev/watch do it too)
 mobiler deep-links sync # apply mobiler.toml [deep_links] to the shells (build/dev/watch do it too)
 mobiler local-network sync # apply mobiler.toml [ios] local_network to iOS (build/dev do it too)
+mobiler exact-alarms sync  # apply mobiler.toml [notifications] exact_alarms to Android (build/dev do it too)
 ```
 
 **Application id.** `mobiler dev` and `watch` take the id from what gradle built
@@ -339,6 +340,24 @@ build already allows the dev hosts. Commit the synced `project.yml` with `mobile
 CLI 0.73 runs `mobiler upgrade --apply` first to get the markers. If `project.yml` already has its own
 `NSAppTransportSecurity` outside the markers (in any target: the check reads the whole file), the sync refuses
 rather than write a second one: add `NSAllowsLocalNetworking: true` to your key by hand instead.
+
+## Exact reminder timing on Android — `mobiler.toml` `[notifications]`
+
+The `notifications` plugin arms reminders inexact on Android unless one asks for `"precision": "exact"` and the
+app may schedule exact alarms. To let it, declare the permission:
+
+```toml
+[notifications]
+exact_alarms = true
+```
+
+`mobiler build`, `mobiler dev` and `mobiler exact-alarms sync` switch on `SCHEDULE_EXACT_ALARM` in
+`Android/app/src/main/AndroidManifest.xml`, between its `mobiler:exact-alarms` markers (ADR-0075); `false` or no
+key switches it off. On Android 14+ the user still grants it in Settings ("Alarms & reminders"); the plugin's
+`exactAlarmStatus` and `openSettings` `{"page":"exact_alarms"}` help with that, and each `schedule` with a
+`precision` replies the timing it got. An app made before CLI 0.77 runs `mobiler upgrade --apply` first to get the
+markers. `USE_EXACT_ALARM` is not offered (Google Play allows it only for alarm-clock and calendar apps). See the
+[notifications plugin README](plugins/notifications/README.md#exact-timing-android).
 
 ## Debugging a text field on Android
 
