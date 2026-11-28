@@ -32,9 +32,13 @@ import org.json.JSONObject
 // is ok:false "<code>" or "<code>: <detail>", codes invalid_input | past | unsupported | failed):
 //   requestPermission: ""     → ok = allowed, "granted" | "denied" (Android 13+: after the user answers)
 //   permissionStatus: ""      → ok:true, "granted" | "denied" | "notDetermined" (never prompts)
-//   openSettings: ""          → ok:true when the app's notification settings page opened
+//   openSettings: "" | {"page":"exact_alarms"} → ok:true when the app's notification (or exact-alarm) settings
+//                             page opened; the exact-alarm page below Android 12, or without SCHEDULE_EXACT_ALARM
+//                             declared → ok:false "unsupported…"; another `page` → invalid_input
+//   exactAlarmStatus: ""      → ok:true, "allowed" | "denied" | "not_declared" | "not_needed" (ADR-0075)
 //   schedule: {"id":7,"title":"…","body":"…", "at":"YYYY-MM-DD HH:MM" | "after_seconds":N,
-//              "payload"?:"…","actions"?:[…],"late_minutes"?:1440}   → ok:true ""
+//              "payload"?:"…","actions"?:[…],"late_minutes"?:1440,"precision"?:"inexact"|"exact"}
+//              → ok:true "" without `precision`, else the timing used: "exact" | "inexact"
 //   cancel:   {"id":7}                                      → ok:true (pending, registry and tray)
 //   cancelAll: ""                                           → ok:true (every reminder of this plugin)
 //   listPending: ""     → [{"id":7,"fire_at":"YYYY-MM-DD HH:MM:SS","snoozed":false}] by fire_at
@@ -42,8 +46,9 @@ import org.json.JSONObject
 //
 // Every reminder is kept in a persisted registry (ReminderRegistry.kt), so it survives a reboot, an
 // app update and a time or time-zone change (NotificationRearmReceiver), and plugin init re-arms it
-// after a force-stop. The timing is inexact (setAndAllowWhileIdle), which needs no exact-alarm
-// permission; fine for reminders.
+// after a force-stop. The timing is inexact (setAndAllowWhileIdle) unless the reminder asks for
+// "precision":"exact" and the app may schedule exact alarms (mobiler.toml `[notifications] exact_alarms`
+// declares SCHEDULE_EXACT_ALARM; Android 14+ users grant it in Settings), see armAlarm (ADR-0075).
 //
 // Stream (cx.subscribe("notifications", "events", "")): {"type":"opened"|"snoozed"|"dismissed",…}, see
 // ReminderEvents.kt. Snooze and dismiss are handled natively (NotificationActionReceiver), taps by
@@ -63,7 +68,8 @@ class NotificationsPlugin(private val application: android.app.Application) : Mo
     override suspend fun handle(op: String, input: String): PluginResponse = when (op) {
         "requestPermission" -> requestPermission()
         "permissionStatus" -> PluginResponse(true, permissionStatus())
-        "openSettings" -> openSettings()
+        "openSettings" -> openSettings(input)
+        "exactAlarmStatus" -> PluginResponse(true, exactAlarmStatus(application))
         "schedule" -> ReminderLane.run { schedule(input) }
         "cancel" -> ReminderLane.run { cancel(input) }
         "cancelAll" -> ReminderLane.run { cancelAll() }
@@ -147,13 +153,24 @@ class NotificationsPlugin(private val application: android.app.Application) : Mo
             }
         }
 
-    // The app's notification settings page (Android 8+), else the app details page.
-    private fun openSettings(): PluginResponse {
+    // The app's notification settings page (Android 8+), or with {"page":"exact_alarms"} its "Alarms &
+    // reminders" page (Android 12+); else the app details page.
+    private fun openSettings(input: String): PluginResponse {
+        val page = settingsPage(input).getOrElse { return PluginResponse(false, it.message ?: "invalid_input") }
         val ctx = MobilerActivity.current?.get() ?: application
-        val notif = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-            .putExtra(Settings.EXTRA_APP_PACKAGE, application.packageName)
-        val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", application.packageName, null))
-        for (intent in listOf(notif, details)) {
+        val pkg = Uri.fromParts("package", application.packageName, null)
+        val first = when (page) {
+            null -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, application.packageName)
+            "exact_alarms" -> {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return PluginResponse(false, "unsupported")
+                // Without the permission in the manifest the page has no toggle for this app.
+                if (exactAlarmStatus(application) == "not_declared") return PluginResponse(false, "unsupported: SCHEDULE_EXACT_ALARM is not declared (mobiler.toml [notifications] exact_alarms)")
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg)
+            }
+            else -> return PluginResponse(false, "invalid_input: unknown page") // settingsPage already refused it
+        }
+        val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
+        for (intent in listOf(first, details)) {
             if (ctx === application) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try {
                 ctx.startActivity(intent)
@@ -172,12 +189,13 @@ class NotificationsPlugin(private val application: android.app.Application) : Mo
         val r = parseSchedule(input, System.currentTimeMillis(), ZoneId.systemDefault())
             .getOrElse { return PluginResponse(false, it.message ?: "invalid_input") }
         ensureReminderChannel(application)
+        var used = Precision.INEXACT
         synchronized(ReminderRegistry) {
             val previous = ReminderRegistry.get(application, r.id)
             try {
                 // Written before the alarm; a re-schedule of an id replaces it (and any snooze of it).
                 ReminderRegistry.put(application, r)
-                armAlarm(application, r)
+                used = armAlarm(application, r)
             } catch (e: Exception) {
                 // Nothing was scheduled: put back the reminder this one would have replaced.
                 if (previous != null) ReminderRegistry.put(application, previous)
@@ -185,7 +203,8 @@ class NotificationsPlugin(private val application: android.app.Application) : Mo
                 return PluginResponse(false, "failed: ${e.message ?: e.javaClass.simpleName}")
             }
         }
-        return PluginResponse(true, "")
+        // Without `precision` the reply stays "" (ADR-0073 §5); with it, the timing actually used.
+        return PluginResponse(true, if (r.precision == null) "" else used.wire)
     }
 
     private fun cancel(input: String): PluginResponse {

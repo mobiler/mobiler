@@ -228,9 +228,7 @@ fn add_at(root: &Path, source: &str) -> Result<()> {
             report(insert_before(root, &gradle_proj, "mobiler:gradle-plugins-classpath", &proj_line, &needle)?, "Android Gradle plugin (project)");
         }
         for xml in &a.manifest_application {
-            // Idempotency key: the snippet's android:name (unique per receiver/service/provider),
-            // falling back to the trimmed snippet if it has none.
-            let needle = manifest_name(xml).unwrap_or_else(|| xml.trim().to_string());
+            let needle = manifest_entry_needle(xml);
             report(insert_before(root, &manifest_xml, "mobiler:manifest-application", xml.trim(), &needle)?, "Android manifest entry");
         }
     }
@@ -367,8 +365,9 @@ pub(crate) fn drifted(root: &Path, subs: &Subs) -> Vec<String> {
                 (dst.clone(), shipped, fs::read_to_string(dst).ok())
             })
             .collect();
-        let missing_permission = missing_permissions(root, &manifest);
-        candidates.push((name, files, missing_permission));
+        // A permission or a manifest entry (receiver, service) the plugin now declares but the app lacks.
+        let missing_in_manifest = missing_permissions(root, &manifest) || missing_manifest_entries(root, &manifest);
+        candidates.push((name, files, missing_in_manifest));
     }
 
     // Some alternatives register identical lines too (`geolocation` / `geolocation-fused`), so both
@@ -387,7 +386,7 @@ pub(crate) fn drifted(root: &Path, subs: &Subs) -> Vec<String> {
             .sum()
     };
     let mut drifted = Vec::new();
-    for (name, files, missing_permission) in &candidates {
+    for (name, files, missing_in_manifest) in &candidates {
         let beaten = candidates.iter().any(|(other, other_files, _)| {
             let shared: Vec<&PathBuf> =
                 files.iter().map(|(d, _, _)| d).filter(|d| other_files.iter().any(|(o, _, _)| o == *d)).collect();
@@ -404,8 +403,9 @@ pub(crate) fn drifted(root: &Path, subs: &Subs) -> Vec<String> {
             _ => false,
         });
         // A permission the plugin now declares but the app's manifest lacks (bluetooth's legacy pair
-        // for Android 8–11) is drift too: re-adding the plugin inserts it.
-        if stale || *missing_permission {
+        // for Android 8–11), or a receiver it now declares (notifications' exact-alarm receiver), is
+        // drift too: re-adding the plugin inserts it.
+        if stale || *missing_in_manifest {
             drifted.push(name.clone());
         }
     }
@@ -419,6 +419,24 @@ fn missing_permissions(root: &Path, manifest: &Manifest) -> bool {
     let Ok(content) = fs::read_to_string(&path) else { return false };
     let live = without_comments(&path, &content);
     a.permissions.iter().any(|p| !live.contains(&format!("android:name=\"{}\"", permission_line(p).0)))
+}
+
+/// Whether the app's manifest lacks (as live markup) a `manifest_application` entry this plugin declares,
+/// by exactly the test `plugin add` inserts by (`manifest_entry_needle` in live text). So drift is reported only
+/// when re-adding would insert the entry: an entry the app rewrote (a fully qualified name, other quoting) counts
+/// as present, and following the advice never duplicates one.
+fn missing_manifest_entries(root: &Path, manifest: &Manifest) -> bool {
+    let Some(a) = &manifest.android else { return false };
+    let path = root.join("Android/app/src/main/AndroidManifest.xml");
+    let Ok(content) = fs::read_to_string(&path) else { return false };
+    let live = without_comments(&path, &content);
+    a.manifest_application.iter().any(|xml| !live.contains(&manifest_entry_needle(xml)))
+}
+
+/// The idempotency key `plugin add` matches a `manifest_application` entry by: its `android:name` value
+/// (unique per receiver/service/provider), else the trimmed snippet.
+fn manifest_entry_needle(xml: &str) -> String {
+    manifest_name(xml).unwrap_or_else(|| xml.trim().to_string())
 }
 
 /// How many of the app's lines (`on_disk`) also appear in one shipped variant's body.
@@ -985,6 +1003,43 @@ mod test {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// A receiver a newer plugin declares (notifications' exact-alarm receiver, ADR-0075) reaches an app only
+    /// through `plugin add`, which inserts it by name. An app with fresh sources but without the entry
+    /// would compile and never get the broadcast, so the missing entry is drift too.
+    #[test]
+    fn drifted_reports_a_missing_manifest_entry() {
+        let root = skeleton();
+        let subs = Subs::from_app_root(&root).unwrap();
+        with_local_bridge(&root);
+        add_at(&root, "notifications").unwrap();
+        assert!(!drifted(&root, &subs).contains(&"notifications".to_string()), "fresh install is clean");
+
+        let path = root.join("Android/app/src/main/AndroidManifest.xml");
+        let full = fs::read_to_string(&path).unwrap();
+        let without: String =
+            full.split_inclusive('\n').filter(|l| !l.contains("android:name=\".NotificationActionReceiver\"")).collect();
+        assert_ne!(without, full, "the receiver line was there to remove");
+        fs::write(&path, &without).unwrap();
+        assert!(drifted(&root, &subs).contains(&"notifications".to_string()), "a missing receiver is drift");
+
+        fs::write(&path, &full).unwrap();
+        assert!(!drifted(&root, &subs).contains(&"notifications".to_string()), "restored → clean again");
+
+        // An entry the app rewrote (fully qualified name, single quotes) is still the entry: `plugin add` would skip
+        // it, so drift must not ask for a re-add that would only duplicate it.
+        let rewritten = full
+            .replace("android:name=\".NotificationActionReceiver\"", "android:name=\"dev.mobiler.demo.NotificationActionReceiver\"")
+            .replace("android:name=\".NotificationReceiver\"", "android:name='.NotificationReceiver'");
+        assert_ne!(rewritten, full);
+        fs::write(&path, &rewritten).unwrap();
+        assert!(!drifted(&root, &subs).contains(&"notifications".to_string()), "a rewritten entry is not drift");
+        with_local_bridge(&root);
+        add_at(&root, "notifications").unwrap();
+        let after = fs::read_to_string(&path).unwrap();
+        assert_eq!(after.matches("NotificationActionReceiver").count(), 1, "plugin add doesn't duplicate it either");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// `push` and `push-firebase-only` are mutually exclusive but share Android file names. A stale
     /// `push` must not also report `push-firebase-only`: re-adding it would collide at build.
     #[test]
@@ -1064,7 +1119,7 @@ mod test {
         with_local_bridge(&root);
         add_at(&root, "notifications").unwrap();
         let manifest = read(&root, "Android/app/src/main/AndroidManifest.xml");
-        for r in ["NotificationReceiver", "NotificationActionReceiver", "NotificationRearmReceiver"] {
+        for r in ["NotificationReceiver", "NotificationActionReceiver", "NotificationRearmReceiver", "NotificationExactAlarmReceiver"] {
             assert!(manifest.contains(&format!("android:name=\".{r}\"")), "{r}: {manifest}");
         }
         assert!(manifest.contains("android.permission.RECEIVE_BOOT_COMPLETED"), "{manifest}");

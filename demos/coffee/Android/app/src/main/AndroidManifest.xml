@@ -12,6 +12,13 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- mobiler:permissions (plugin add inserts uses-permission lines above this line) -->
 
+    <!-- Exact reminder timing for the `notifications` plugin ("precision": "exact"). mobiler.toml
+         `[notifications] exact_alarms = true` switches this line on; Android 14+ users still grant it in
+         Settings (ADR-0075). -->
+    <!-- mobiler:exact-alarms-begin -->
+    <!-- off: <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" /> -->
+    <!-- mobiler:exact-alarms-end -->
+
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -62,6 +69,7 @@
         <receiver android:name=".NotificationReceiver" android:exported="false"/>
         <receiver android:name=".NotificationActionReceiver" android:exported="false"/>
         <receiver android:name=".NotificationRearmReceiver" android:exported="true"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/><action android:name="android.intent.action.TIMEZONE_CHANGED"/><action android:name="android.intent.action.TIME_SET"/></intent-filter></receiver>
+        <receiver android:name=".NotificationExactAlarmReceiver" android:exported="true"><intent-filter><action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"/></intent-filter></receiver>
         <!-- mobiler:manifest-application (plugin add inserts <receiver>/<service> entries above this line) -->
     </application>
 

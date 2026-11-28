@@ -31,6 +31,9 @@ struct ReminderSpec {
     /// The validated actions as canonical JSON, or nil for none.
     let actionsJson: String?
     let lateMinutes: Int
+    /// `precision` as asked ("inexact" | "exact"), nil when absent. iOS triggers already fire on time, so it
+    /// only decides the reply: "" without it, "exact" with it (ADR-0075).
+    let precision: String?
 }
 
 enum ReminderInput {
@@ -91,6 +94,13 @@ enum ReminderInput {
         var actionsJson: String? = nil
         if let a = present(o, "actions") { actionsJson = try parseActions(a) }
         let lateMinutes = try intField(o, "late_minutes", 0, maxLateMinutes).map { Int($0) } ?? defaultLateMinutes
+        var precision: String? = nil
+        if let p = present(o, "precision") {
+            guard let s = p as? String, s == "inexact" || s == "exact" else {
+                throw invalid("`precision` must be \"inexact\" or \"exact\"")
+            }
+            precision = s
+        }
 
         if atValue != nil {
             let fireMs = Int64(fireAt.timeIntervalSince1970) * 1000
@@ -98,7 +108,8 @@ enum ReminderInput {
         }
 
         return ReminderSpec(id: id, title: title, body: body, fireAt: fireAt, calendarComponents: components,
-                            interval: interval, payload: payload, actionsJson: actionsJson, lateMinutes: lateMinutes)
+                            interval: interval, payload: payload, actionsJson: actionsJson, lateMinutes: lateMinutes,
+                            precision: precision)
     }
 
     /// The validated actions as canonical JSON (fixed key order), or nil for an empty array.

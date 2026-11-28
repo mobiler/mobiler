@@ -1,6 +1,6 @@
 ---
 title: mobiler.toml options
-description: Fonts, the launch screen, the launcher icon, bundled files, deep links, local network on iOS and the display name, set once and applied to every shell by the CLI.
+description: Fonts, the launch screen, the launcher icon, bundled files, deep links, local network on iOS, exact reminder timing on Android and the display name, set once and applied to every shell by the CLI.
 ---
 
 Some things an app needs live in the native projects: font files, the launch screen, the launcher icon, bundled files, URL schemes, iOS
@@ -10,8 +10,8 @@ network rules. You describe them once in `mobiler.toml` at the app root, and `mo
 
 A problem in `mobiler.toml` never fails a build: it prints a warning and leaves the last synced files as
 they were. Each section also has its own command (`mobiler fonts sync`, `splash sync`, `icon sync`, `assets sync`, `deep-links sync`,
-`local-network sync`) that applies it on demand and prints what it wrote; `deep-links sync` and
-`local-network sync` exit non-zero when they can't apply the setting, so CI can check them.
+`local-network sync`, `exact-alarms sync`) that applies it on demand and prints what it wrote; `deep-links sync`,
+`local-network sync` and `exact-alarms sync` exit non-zero when they can't apply the setting, so CI can check them.
 
 ## Fonts
 
@@ -106,6 +106,21 @@ local_network = true
 
 A LAN IP address on a real device also needs iOS's Local Network permission. Android's debug build already
 allows the emulator's host address, `10.0.2.2`.
+
+## Exact reminder timing on Android
+
+Android may deliver a `notifications` reminder well after its time (about 20 minutes late for one set half
+an hour ahead). An app whose reminders must be on time declares exact alarms:
+
+```toml
+[notifications]
+exact_alarms = true
+```
+
+Then it schedules with `"precision": "exact"`, and each reply says the timing it got (`"exact"` or
+`"inexact"`). On Android 14+ the user grants exact alarms in Settings: check `exactAlarmStatus` and open the
+page with `openSettings` `{"page":"exact_alarms"}`. iOS reminders already fire on time. Details are in the
+plugin's README.
 
 ## Display name
 

@@ -1,6 +1,6 @@
 # ADR-0074: The `notifications` plugin keeps ADR-0073's contract, except that its Android registry, alarm and tray ops run off the main thread on one single-thread lane (`ReminderLane`) in the order the shell starts them, plugin init queues its re-arm on that lane, and `mobiler plugin add` accepts a `Plugins.inOrder` declaration laid out over any number of lines
 
-Status:        Accepted
+Status:        Superseded by ADR-0075
 Date decided:  2026-11-28
 Deciding PRs:  #326 (CLI 0.76.1)
 Supersedes:    ADR-0073

@@ -19,8 +19,20 @@ import org.json.JSONObject
 // runs in a plain JVM unit test.
 //
 // Registry: SharedPreferences "mobiler_notifications", key "r.<id>", one JSON object per reminder:
-//   {id, title, body, fire_at_ms, wall?: "YYYY-MM-DD HH:MM:SS", payload?, actions?, late_minutes, snoozed}
-// `wall` is kept for `at` reminders so a time-zone change re-computes `fire_at_ms`.
+//   {id, title, body, fire_at_ms, wall?: "YYYY-MM-DD HH:MM:SS", payload?, actions?, late_minutes, snoozed,
+//    precision?: "inexact" | "exact"}
+// `wall` is kept for `at` reminders so a time-zone change re-computes `fire_at_ms`. `precision` is what the
+// app asked for (absent: not asked); every arm re-checks whether exact timing is allowed (ADR-0075).
+
+/** The timing a reminder asks for (`precision`), and the timing an arm used. */
+enum class Precision(val wire: String) {
+    INEXACT("inexact"),
+    EXACT("exact");
+
+    companion object {
+        fun fromWire(s: String): Precision? = entries.firstOrNull { it.wire == s }
+    }
+}
 
 /** One scheduled reminder, as stored in the registry. `actionsJson` is the validated actions array. */
 data class Reminder(
@@ -33,6 +45,8 @@ data class Reminder(
     val actionsJson: String?,
     val lateMinutes: Int,
     val snoozed: Boolean,
+    /** What the app asked for; null when `schedule` had no `precision` (armed inexact, replies ""). */
+    val precision: Precision? = null,
 ) {
     fun toJson(): String {
         val o = JSONObject()
@@ -43,6 +57,7 @@ data class Reminder(
         if (wall != null) o.put("wall", wall)
         if (payload != null) o.put("payload", payload)
         if (actionsJson != null) o.put("actions", JSONArray(actionsJson))
+        if (precision != null) o.put("precision", precision.wire)
         return o.put("late_minutes", lateMinutes).put("snoozed", snoozed).toString()
     }
 
@@ -59,6 +74,7 @@ data class Reminder(
                 actionsJson = o.optJSONArray("actions")?.toString(),
                 lateMinutes = o.optInt("late_minutes", DEFAULT_LATE_MINUTES),
                 snoozed = o.optBoolean("snoozed", false),
+                precision = if (o.isNull("precision")) null else Precision.fromWire(o.optString("precision")),
             )
         } catch (e: JSONException) {
             null
@@ -129,10 +145,27 @@ private fun parseScheduleOrThrow(input: String, nowMs: Long, zone: ZoneId): Remi
 
     val actionsJson = if (o.isNull("actions")) null else parseActions(o.get("actions"))
     val lateMinutes = intField(o, "late_minutes", 0L..MAX_LATE_MINUTES)?.toInt() ?: DEFAULT_LATE_MINUTES
+    val precision = if (o.isNull("precision")) null else {
+        (o.get("precision") as? String)?.let { Precision.fromWire(it) }
+            ?: invalid("`precision` must be \"inexact\" or \"exact\"")
+    }
 
     if (hasAt && fireAtMs <= nowMs) throw ScheduleError("past")
 
-    return Reminder(id, title, body, fireAtMs, wall, payload, actionsJson, lateMinutes, snoozed = false)
+    return Reminder(id, title, body, fireAtMs, wall, payload, actionsJson, lateMinutes, snoozed = false, precision = precision)
+}
+
+/**
+ * `openSettings`' page: null for the app's notification page, "exact_alarms" for Android's "Alarms & reminders"
+ * page. An input that isn't a JSON object, or has no (or a null) `page`, is the notification page, as 0.76
+ * ignored the input; any other `page` is `invalid_input: unknown page` (ADR-0075).
+ */
+fun settingsPage(input: String): Result<String?> {
+    val o = try { JSONObject(input) } catch (e: JSONException) { return Result.success(null) }
+    if (o.isNull("page")) return Result.success(null)
+    val page = o.get("page")
+    return if (page == "exact_alarms") Result.success("exact_alarms")
+    else Result.failure(IllegalArgumentException("invalid_input: unknown page"))
 }
 
 /** The validated, normalised actions array, or null for none. */

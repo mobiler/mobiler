@@ -265,4 +265,61 @@ class ReminderLogicTest {
         val replanned = parse("""{"id":9,"after_seconds":3600}""").getOrThrow()
         assertNull(snoozeEntry(replanned, carried, now, 5))
     }
+
+    // --- precision (ADR-0075) ---
+
+    @Test fun precisionParsesExactAndInexact() {
+        assertEquals(Precision.EXACT, parse("""{"id":1,"after_seconds":60,"precision":"exact"}""").getOrThrow().precision)
+        assertEquals(Precision.INEXACT, parse("""{"id":1,"after_seconds":60,"precision":"inexact"}""").getOrThrow().precision)
+        assertNull(parse("""{"id":1,"after_seconds":60}""").getOrThrow().precision)
+        assertNull(parse("""{"id":1,"after_seconds":60,"precision":null}""").getOrThrow().precision)
+    }
+
+    @Test fun precisionRejectsUnknownValues() {
+        val msg = "invalid_input: `precision` must be \"inexact\" or \"exact\""
+        assertEquals(msg, error("""{"id":1,"after_seconds":60,"precision":"window"}"""))
+        assertEquals(msg, error("""{"id":1,"after_seconds":60,"precision":1}"""))
+        assertEquals(msg, error("""{"id":1,"after_seconds":60,"precision":"EXACT"}"""))
+    }
+
+    @Test fun precisionRoundTripsThroughTheRegistryJson() {
+        val r = parse("""{"id":3,"after_seconds":60,"precision":"exact"}""").getOrThrow()
+        assertEquals(Precision.EXACT, Reminder.fromJson(r.toJson())!!.precision)
+        val bare = parse("""{"id":3,"after_seconds":60}""").getOrThrow()
+        assertFalse(bare.toJson().contains("precision"))
+        assertNull(Reminder.fromJson(bare.toJson())!!.precision)
+    }
+
+    @Test fun fromJsonWithoutPrecisionIsNull() {
+        // A 0.76 registry entry: no `precision` key.
+        val old = """{"id":4,"title":"t","body":"b","fire_at_ms":$now,"late_minutes":1440,"snoozed":false}"""
+        assertNull(Reminder.fromJson(old)!!.precision)
+        assertNull(Reminder.fromJson(old.replace("}", ""","precision":"window"}"""))!!.precision)
+    }
+
+    @Test fun snoozedCopyKeepsPrecision() {
+        // The snooze button carries r.toJson(); the snoozed entry must still ask for exact timing.
+        val r = parse("""{"id":5,"after_seconds":60,"precision":"exact"}""").getOrThrow()
+        val s = snoozeEntry(null, Reminder.fromJson(r.toJson())!!, now, 5)!!
+        assertEquals(Precision.EXACT, s.precision)
+    }
+
+    // --- openSettings input (ADR-0075) ---
+
+    @Test fun settingsPageKeepsTheOldInputsOnTheNotificationPage() {
+        // 0.76 ignored openSettings' input: everything without a `page` still opens the notification page.
+        for (input in listOf("", "  ", "{}", """{"page":null}""", "not json", "[1,2]", """{"other":1}""")) {
+            assertNull(input, settingsPage(input).getOrThrow())
+        }
+    }
+
+    @Test fun settingsPageNamesTheExactAlarmPage() {
+        assertEquals("exact_alarms", settingsPage("""{"page":"exact_alarms"}""").getOrThrow())
+    }
+
+    @Test fun settingsPageRejectsAnUnknownPage() {
+        for (input in listOf("""{"page":"alarms"}""", """{"page":1}""", """{"page":"EXACT_ALARMS"}""")) {
+            assertEquals("invalid_input: unknown page", settingsPage(input).exceptionOrNull()?.message)
+        }
+    }
 }

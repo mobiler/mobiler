@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -77,11 +78,53 @@ private fun alarmAlive(ctx: Context, id: Int): Boolean = PendingIntent.getBroadc
 fun reminderLaunchIntent(ctx: Context): Intent? =
     ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.addCategory(LocalNotif.CATEGORY)
 
-/** Sets (or replaces) the inexact alarm for `r` at `r.fireAtMs`. The registry entry is written first. */
-fun armAlarm(ctx: Context, r: Reminder) {
+/**
+ * Sets (or replaces) the alarm for `r` at `r.fireAtMs` and returns the timing used. The registry entry is
+ * written first. A reminder that asked for `exact` gets an exact alarm only while exact alarms are allowed
+ * (ADR-0075); otherwise, and for every other reminder, the inexact alarm. Every arm (schedule, re-arm,
+ * snooze) comes here, so each one re-checks the permission.
+ */
+fun armAlarm(ctx: Context, r: Reminder): Precision {
     val alarm = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    if (r.precision == Precision.EXACT && exactAllowed(ctx)) {
+        try {
+            alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, r.fireAtMs, alarmPendingIntent(ctx, r.id))
+            return Precision.EXACT
+        } catch (e: SecurityException) {
+            // Revoked between the check and the call: fall back to the inexact alarm below.
+        }
+    }
     alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, r.fireAtMs, alarmPendingIntent(ctx, r.id))
+    return Precision.INEXACT
 }
+
+/** Whether this app may arm exact alarms now: always below Android 12, else the user's grant. */
+fun exactAllowed(ctx: Context): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+        (ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms()
+
+/**
+ * The `exactAlarmStatus` answer: "not_needed" below Android 12 (no permission involved), "allowed" when
+ * granted, "denied" when the manifest declares SCHEDULE_EXACT_ALARM but the user hasn't granted it (the
+ * settings page helps), "not_declared" when it doesn't (`[notifications] exact_alarms` is off).
+ */
+fun exactAlarmStatus(ctx: Context): String {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return "not_needed"
+    if (exactAllowed(ctx)) return "allowed"
+    val requested = runCatching {
+        val pm = ctx.packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(ctx.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(ctx.packageName, PackageManager.GET_PERMISSIONS)
+        }
+        info.requestedPermissions?.contains(EXACT_ALARM_PERMISSION) == true
+    }.getOrDefault(false)
+    return if (requested) "denied" else "not_declared"
+}
+
+private const val EXACT_ALARM_PERMISSION = "android.permission.SCHEDULE_EXACT_ALARM"
 
 fun cancelAlarm(ctx: Context, id: Int) {
     val pi = alarmPendingIntent(ctx, id)
@@ -239,6 +282,20 @@ class NotificationRearmReceiver : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED,
             Intent.ACTION_TIMEZONE_CHANGED,
             Intent.ACTION_TIME_CHANGED -> rearmAll(context, System.currentTimeMillis())
+        }
+    }
+}
+
+// The user granted exact alarms (Android 12+; revoking kills the app instead, and plugin init re-arms):
+// re-arm the registry so each reminder that asked for `exact` replaces its inexact alarm with an exact
+// one. rearmDecision arms every future reminder whether or not its alarm is alive (ADR-0075).
+class NotificationExactAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        // The action is a protected (system-only) broadcast from Android 12; below that any app could send it to
+        // this exported receiver and force a re-arm pass. It never legitimately arrives there, so ignore it.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (intent.action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) {
+            rearmAll(context, System.currentTimeMillis())
         }
     }
 }

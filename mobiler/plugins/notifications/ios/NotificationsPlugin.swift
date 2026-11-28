@@ -8,9 +8,12 @@ import UserNotifications
 // "<code>: <detail>", codes invalid_input | past | pending_limit | unsupported | failed):
 //   requestPermission: ""     → ok = allowed, "granted" | "denied"
 //   permissionStatus: ""      → ok:true, "granted" | "denied" | "notDetermined" (never prompts)
-//   openSettings: ""          → ok:true when the app's notification settings page opened
+//   openSettings: ""          → ok:true when the app's notification settings page opened;
+//                 {"page":"exact_alarms"} → ok:false "unsupported" (an Android page)
+//   exactAlarmStatus: ""      → ok:true "not_needed" (iOS triggers fire on time, ADR-0075)
 //   schedule: {"id":7,"title":"…","body":"…", "at":"YYYY-MM-DD HH:MM" | "after_seconds":N,
-//              "payload"?:"…","actions"?:[…],"late_minutes"?:1440}   → ok:true ""
+//              "payload"?:"…","actions"?:[…],"late_minutes"?:1440,"precision"?:"inexact"|"exact"}
+//              → ok:true "" without `precision`, else "exact" (the timing used: always on time here)
 //   cancel:   {"id":7}                                      → ok:true (pending, snooze and tray)
 //   cancelAll: ""                                           → ok:true (every reminder of this plugin)
 //   listPending: ""     → [{"id":7,"fire_at":"YYYY-MM-DD HH:MM:SS","snoozed":false}] by fire_at
@@ -32,7 +35,8 @@ enum NotificationsPlugin {
         switch op {
         case "requestPermission": r = await requestPermission()
         case "permissionStatus": r = await permissionStatus()
-        case "openSettings": r = await openSettings()
+        case "openSettings": r = await openSettings(input)
+        case "exactAlarmStatus": r = NotifReply(true, "not_needed")
         // The ops that read or change the pending set run one at a time (NotificationsLane), so the limit
         // check and the add can't interleave with another op.
         case "schedule": r = await NotificationsLane.shared.run { await NotificationsPlugin.schedule(input) }
@@ -103,8 +107,14 @@ enum NotificationsPlugin {
     }
 
     // iOS 16+ (the deployment target is 17) opens the app's own notification settings page.
+    // `{"page":"exact_alarms"}` names Android's "Alarms & reminders" page, which iOS doesn't have.
     @MainActor
-    private static func openSettings() async -> NotifReply {
+    private static func openSettings(_ input: String) async -> NotifReply {
+        // As on Android (settingsPage): no JSON object or no `page` → the notification page, as 0.76 ignored the input.
+        if let o = ReminderInput.jsonObject(input), let page = ReminderInput.present(o, "page") {
+            guard let p = page as? String, p == "exact_alarms" else { return NotifReply(false, "invalid_input: unknown page") }
+            return NotifReply(false, "unsupported")
+        }
         guard let url = URL(string: UIApplication.openNotificationSettingsURLString) else {
             return NotifReply(false, "failed: no settings page could be opened")
         }
@@ -163,7 +173,7 @@ enum NotificationsPlugin {
         do {
             // A request with the identifier of a pending one replaces it, which also drops a pending snooze.
             try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger))
-            return NotifReply(true, "")
+            return NotifReply(true, spec.precision == nil ? "" : "exact")
         } catch {
             return NotifReply(false, "failed: \(error.localizedDescription)")
         }

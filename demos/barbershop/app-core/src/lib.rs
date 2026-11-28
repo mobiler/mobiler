@@ -218,6 +218,14 @@ pub enum Msg {
     ReminderIn2Min,
     /// … then schedule at that wall-clock time + 2 min (`after_seconds` when the shell has no clock).
     ReminderNow(PluginResponse),
+    /// "Exact in 2 min": like ReminderIn2Min, but asks for `"precision": "exact"` (ADR-0075) …
+    ReminderExactIn2Min,
+    /// … scheduled from the shell's clock; the ack shows the timing the plugin used ("exact" | "inexact").
+    ReminderExactNow(PluginResponse),
+    /// `exactAlarmStatus`: allowed | denied | not_declared | not_needed.
+    ReminderExactStatus,
+    /// `openSettings` on the exact-alarm page (Android 12+; "unsupported" elsewhere).
+    ReminderExactSettings,
     /// List the pending reminders (JSON).
     ReminderListPending,
     /// Cancel every reminder this plugin created.
@@ -1117,23 +1125,15 @@ impl MobilerApp for FadeHouse {
             }
             // The core can't read the clock, so ask the shell for local wall time first (`cx.now`).
             Msg::ReminderIn2Min => cx.now(Msg::ReminderNow),
-            Msg::ReminderNow(resp) => {
-                let now = resp.as_text().unwrap_or_default().to_string();
-                let (id, when) = match (resp.ok, wall_plus_seconds(&now, 120), reminder_id(&now)) {
-                    (true, Some(at), Some(id)) => (id, When::At(at)),
-                    // A shell without the `now` op: fall back
-                    // to a relative time and a per-launch counter id.
-                    _ => {
-                        model.reminders_seq += 1;
-                        (model.reminders_seq, When::AfterSeconds(120))
-                    }
-                };
-                let label = match &when {
-                    When::At(at) => format!("schedule #{id} at {at}"),
-                    When::AfterSeconds(s) => format!("schedule #{id} in {s} s"),
-                };
-                cx.plugin("notifications", "schedule", reminder_input(id, &when), move |r| Msg::ReminderAck(label, r));
+            Msg::ReminderNow(resp) => schedule_demo_reminder(model, &resp, None, cx),
+            Msg::ReminderExactIn2Min => cx.now(Msg::ReminderExactNow),
+            Msg::ReminderExactNow(resp) => schedule_demo_reminder(model, &resp, Some("exact"), cx),
+            Msg::ReminderExactStatus => {
+                cx.plugin("notifications", "exactAlarmStatus", "", |r| Msg::ReminderAck("exact status".into(), r))
             }
+            Msg::ReminderExactSettings => cx.plugin("notifications", "openSettings", r#"{"page":"exact_alarms"}"#, |r| {
+                Msg::ReminderAck("exact settings".into(), r)
+            }),
             Msg::ReminderListPending => {
                 cx.plugin("notifications", "listPending", "", |r| Msg::ReminderAck("pending".into(), r))
             }
@@ -2107,6 +2107,11 @@ fn reminders_card(model: &Model) -> Widget {
             button("Overlap hour", ButtonStyle::Outlined, Msg::ReminderCheckOverlap),
         ]),
         row(vec![
+            button("Exact in 2 min", ButtonStyle::Outlined, Msg::ReminderExactIn2Min),
+            button("Exact status", ButtonStyle::Text, Msg::ReminderExactStatus),
+            button("Exact settings", ButtonStyle::Text, Msg::ReminderExactSettings),
+        ]),
+        row(vec![
             button("Fill to 64", ButtonStyle::Outlined, Msg::ReminderCheckFill),
             button("Re-plan 40", ButtonStyle::Outlined, Msg::ReminderCheckReplan),
             button("Clear", ButtonStyle::Text, Msg::ReminderCheckClear),
@@ -2127,7 +2132,7 @@ enum When {
 }
 
 /// The `schedule` input for the demo reminder. serde_json does the escaping; never build it by hand.
-fn reminder_input(id: u32, when: &When) -> String {
+fn reminder_input(id: u32, when: &When, precision: Option<&str>) -> String {
     let mut input = serde_json::json!({
         "id": id,
         "title": "Fade House",
@@ -2142,7 +2147,30 @@ fn reminder_input(id: u32, when: &When) -> String {
         When::At(at) => input["at"] = at.as_str().into(),
         When::AfterSeconds(s) => input["after_seconds"] = (*s).into(),
     }
+    if let Some(p) = precision {
+        input["precision"] = p.into();
+    }
     input.to_string()
+}
+
+/// Schedules the demo reminder 2 minutes after the shell's clock (`resp` is the `now` reply); a shell without
+/// the clock falls back to `after_seconds` and a per-launch counter id. `precision` (ADR-0075) is passed through,
+/// and the ack's label says which button it came from.
+fn schedule_demo_reminder(model: &mut Model, resp: &PluginResponse, precision: Option<&str>, cx: &mut Cx<Msg>) {
+    let now = resp.as_text().unwrap_or_default().to_string();
+    let (id, when) = match (resp.ok, wall_plus_seconds(&now, 120), reminder_id(&now)) {
+        (true, Some(at), Some(id)) => (id, When::At(at)),
+        _ => {
+            model.reminders_seq += 1;
+            (model.reminders_seq, When::AfterSeconds(120))
+        }
+    };
+    let kind = if precision.is_some() { "exact" } else { "schedule" };
+    let label = match &when {
+        When::At(at) => format!("{kind} #{id} at {at}"),
+        When::AfterSeconds(s) => format!("{kind} #{id} in {s} s"),
+    };
+    cx.plugin("notifications", "schedule", reminder_input(id, &when, precision), move |r| Msg::ReminderAck(label, r));
 }
 
 /// A reminder id from the local time `YYYY-MM-DD HH:MM:SS` as the number DDHHMMSS (at most 31235959,
@@ -3340,6 +3368,28 @@ mod test {
         assert_eq!(wall_plus_seconds("not a time", 120), None);
         assert_eq!(reminder_id("2026-11-27 14:05:33"), Some(27_140_533));
         assert_eq!(reminder_id("garbage"), None);
+    }
+
+    #[test]
+    fn exact_in_2_min_schedules_with_precision_exact() {
+        let calls = dialog_inputs(Msg::ReminderExactNow(PluginResponse::text(true, "2026-11-27 14:05:33")));
+        assert_eq!(calls.len(), 1);
+        let (plugin, op, input) = &calls[0];
+        assert_eq!((plugin.as_str(), op.as_str()), ("notifications", "schedule"));
+        assert_eq!(input["at"], "2026-11-27 14:07:33");
+        assert_eq!(input["precision"], "exact");
+        // The plain demo reminder never asks for a precision (its reply stays "").
+        let calls = dialog_inputs(Msg::ReminderNow(PluginResponse::text(true, "2026-11-27 14:05:33")));
+        assert!(calls[0].2.get("precision").is_none());
+    }
+
+    #[test]
+    fn exact_status_and_settings_call_the_plugin() {
+        let calls = dialog_inputs(Msg::ReminderExactStatus);
+        assert_eq!((calls[0].0.as_str(), calls[0].1.as_str()), ("notifications", "exactAlarmStatus"));
+        let calls = dialog_inputs(Msg::ReminderExactSettings);
+        assert_eq!((calls[0].0.as_str(), calls[0].1.as_str()), ("notifications", "openSettings"));
+        assert_eq!(calls[0].2["page"], "exact_alarms");
     }
 
     #[test]

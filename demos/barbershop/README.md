@@ -75,7 +75,8 @@ shows each outcome on the card: *Payload* (a payload with quotes, a newline, `\/
 back unchanged in the `opened` log line, marked `payload OK` or `payload MISMATCH`), *Fill to 64* (the
 65th reminder must fail with `pending_limit`), *Re-plan 40* (`cancelAll` then 40 schedules, no
 `pending_limit`), *Overlap hour* (02:30 on the 2027-10-31 fall-back night, which must fire at the first
-02:30) and *Clear*. On the web it shows the shell's "plugin not available".
+02:30), *Exact in 2 min* / *Exact status* / *Exact settings* (exact Android timing, ADR-0075: the
+reply shows `exact` or `inexact`; this demo sets `[notifications] exact_alarms = true`) and *Clear*. On the web it shows the shell's "plugin not available".
 
 …and a **"Locale formatting"** card rendering the same amount + date across locales with
 `mobiler_core::format` (`format_currency` / `format_date_long`) — Swiss `CHF 1'234.50`, German

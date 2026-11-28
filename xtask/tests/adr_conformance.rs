@@ -1999,12 +1999,16 @@ fn adr_0073_plugin_declares_rearm_and_marks_every_request() {
     for (constant, value) in [("EXTRA_V2", "mobiler_v2"), ("EXTRA_ID", "mobiler_local_id"), ("EXTRA_ACTION", "mobiler_local_action")] {
         assert!(receivers.contains(&format!("const val {constant} = \"{value}\"")), "ADR-0073: LocalNotif.{constant} isn't `{value}`");
     }
+    // ADR-0075 added the one exact call, also inside armAlarm; everything else stays forbidden.
     let mut alarm_calls = 0;
+    let mut exact_calls = 0;
     for (path, code) in plugin_sources("mobiler/plugins/notifications/android", "kt") {
-        for setter in ["setAndAllowWhileIdle(", ".set(", "setExact", "setAlarmClock(", "setWindow(", "setInexactRepeating(", "setRepeating("] {
+        for setter in ["setAndAllowWhileIdle(", "setExactAndAllowWhileIdle(", ".set(", "setExact(", "setAlarmClock(", "setWindow(", "setInexactRepeating(", "setRepeating("] {
             let n = code.matches(setter).count();
             if setter == "setAndAllowWhileIdle(" && path.ends_with("NotificationReceivers.kt") {
                 alarm_calls += n;
+            } else if setter == "setExactAndAllowWhileIdle(" && path.ends_with("NotificationReceivers.kt") {
+                exact_calls += n;
             } else {
                 assert_eq!(n, 0, "ADR-0073: {path} sets an alarm with `{setter}` outside armAlarm");
             }
@@ -2014,11 +2018,14 @@ fn adr_0073_plugin_declares_rearm_and_marks_every_request() {
         }
     }
     assert_eq!(alarm_calls, 1, "ADR-0073: AlarmManager must be called in one place, armAlarm");
+    assert_eq!(exact_calls, 1, "ADR-0075: the exact alarm must be set in one place, armAlarm");
     let arm = squash(fn_body(&receivers, "fun armAlarm(").expect("armAlarm"));
-    assert!(
-        arm.contains("alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, r.fireAtMs, alarmPendingIntent(ctx, r.id))"),
-        "ADR-0073: armAlarm must set the inexact alarm with alarmPendingIntent"
-    );
+    for call in ["alarm.setAndAllowWhileIdle(", "alarm.setExactAndAllowWhileIdle("] {
+        assert!(
+            arm.contains(&format!("{call}AlarmManager.RTC_WAKEUP, r.fireAtMs, alarmPendingIntent(ctx, r.id))")),
+            "ADR-0073: armAlarm must set `{call}…)` with alarmPendingIntent"
+        );
+    }
     assert_eq!(receivers.matches("NotificationReceiver::class").count(), 1, "ADR-0073: an intent for NotificationReceiver is built outside alarmIntent");
     // An expression body (`= PendingIntent.getBroadcast(…)`): up to the blank line after it.
     let alarm_pi = squash(between(&receivers, "private fun alarmPendingIntent(", "\n\n", "alarmPendingIntent"));
@@ -2080,7 +2087,8 @@ fn adr_0074_android_registry_ops_run_on_the_lane() {
         );
     }
     assert!(handle.contains("\"requestPermission\" -> requestPermission()"), "ADR-0074: requestPermission must stay on the main dispatcher");
-    assert!(handle.contains("\"openSettings\" -> openSettings()"), "ADR-0074: openSettings must stay on the main dispatcher");
+    // ADR-0075 gave openSettings an input (`{"page":"exact_alarms"}`); it still runs on the main dispatcher.
+    assert!(handle.contains("\"openSettings\" -> openSettings(input)"), "ADR-0074: openSettings must stay on the main dispatcher");
     assert!(
         handle.contains("\"permissionStatus\" -> PluginResponse(true, permissionStatus())"),
         "ADR-0074: permissionStatus must stay on the main dispatcher"
@@ -2103,4 +2111,94 @@ fn adr_0074_android_registry_ops_run_on_the_lane() {
             "ADR-0074: barbershop's {name} differs from the bundled plugin: re-run `mobiler plugin add notifications`"
         );
     }
+}
+
+/// ADR-0075: exact reminder timing is opt-in and reported honestly. The template ships `SCHEDULE_EXACT_ALARM`
+/// switched off between `mobiler:exact-alarms` markers (only `[notifications] exact_alarms` turns it on), the
+/// plugin never declares it itself, `USE_EXACT_ALARM` appears nowhere, `armAlarm` arms exact only after
+/// `exactAllowed` and falls back to the inexact alarm on a `SecurityException`, `schedule` replies `""` when no
+/// precision was asked (ADR-0073 §5), and a granted permission re-arms the registry.
+#[test]
+fn adr_0075_exact_alarms_are_opt_in_and_honest() {
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let tpl = read("mobiler/templates/Android/app/src/main/AndroidManifest.xml");
+    assert!(!xml_without_comments(&tpl).contains("SCHEDULE_EXACT_ALARM"), "ADR-0075: the template declares SCHEDULE_EXACT_ALARM live");
+    let block = between(&tpl, "<!-- mobiler:exact-alarms-begin -->", "<!-- mobiler:exact-alarms-end -->", "exact-alarm markers");
+    assert!(
+        block.contains("<!-- off: <uses-permission android:name=\"android.permission.SCHEDULE_EXACT_ALARM\" /> -->"),
+        "ADR-0075: the exact-alarm block must hold the switched-off permission line"
+    );
+
+    for (path, code) in plugin_sources("mobiler/plugins/notifications/android", "kt")
+        .into_iter()
+        .chain(plugin_sources("mobiler/plugins/notifications/ios", "swift"))
+        .chain([("mobiler-plugin.toml".to_string(), read("mobiler/plugins/notifications/mobiler-plugin.toml"))])
+        .chain([("template manifest".to_string(), tpl.clone())])
+    {
+        assert!(!code.contains("USE_EXACT_ALARM"), "ADR-0075: {path} names USE_EXACT_ALARM");
+    }
+    let manifest: toml::Value = toml::from_str(&read("mobiler/plugins/notifications/mobiler-plugin.toml")).expect("manifest parses");
+    let perms: Vec<&str> = manifest["android"]["permissions"].as_array().expect("permissions").iter().filter_map(|v| v.as_str()).collect();
+    assert!(
+        !perms.iter().any(|p| p.contains("SCHEDULE_EXACT_ALARM")),
+        "ADR-0075: the plugin must not declare SCHEDULE_EXACT_ALARM itself (mobiler.toml opts in)"
+    );
+
+    let receivers = live_code(&read("mobiler/plugins/notifications/android/NotificationReceivers.kt"));
+    let arm = squash(fn_body(&receivers, "fun armAlarm(").expect("armAlarm"));
+    let guarded = "if (r.precision == Precision.EXACT && exactAllowed(ctx)) { try { alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, r.fireAtMs, alarmPendingIntent(ctx, r.id)) return Precision.EXACT } catch (e: SecurityException) {";
+    assert!(arm.contains(guarded), "ADR-0075: armAlarm must arm exact only for an exact reminder while allowed, inside try/catch SecurityException");
+    let exact_at = arm.find("setExactAndAllowWhileIdle(").expect("exact call");
+    let inexact_at = arm.find("alarm.setAndAllowWhileIdle(").expect("inexact call");
+    assert!(inexact_at > exact_at, "ADR-0075: the inexact alarm must be the fallback after the exact attempt");
+    assert!(arm.ends_with("return Precision.INEXACT }"), "ADR-0075: armAlarm must report INEXACT for the fallback");
+    let allowed = squash(between(&receivers, "fun exactAllowed(", "\n\n", "exactAllowed"));
+    assert!(allowed.contains(".canScheduleExactAlarms()"), "ADR-0075: exactAllowed must ask canScheduleExactAlarms");
+
+    let plugin = live_code(&read("mobiler/plugins/notifications/android/NotificationsPlugin.kt"));
+    let schedule = squash(fn_body(&plugin, "private fun schedule(").expect("schedule"));
+    assert!(
+        schedule.contains("return PluginResponse(true, if (r.precision == null) \"\" else used.wire)"),
+        "ADR-0075: schedule must reply \"\" without precision and the timing used with it"
+    );
+
+    let app: Vec<String> = manifest["android"]["manifest_application"]
+        .as_array()
+        .expect("manifest_application")
+        .iter()
+        .filter_map(|v| v.as_str().map(xml_without_comments))
+        .collect();
+    let grant = app
+        .iter()
+        .find(|l| l.contains("<receiver android:name=\".NotificationExactAlarmReceiver\""))
+        .expect("ADR-0075: the manifest doesn't declare NotificationExactAlarmReceiver");
+    assert!(
+        grant.contains("<action android:name=\"android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED\"/>"),
+        "ADR-0075: NotificationExactAlarmReceiver must filter the grant broadcast"
+    );
+    let on_grant = squash(fn_body(&receivers, "class NotificationExactAlarmReceiver").expect("NotificationExactAlarmReceiver"));
+    assert!(
+        on_grant.contains("AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) { rearmAll(context, System.currentTimeMillis())"),
+        "ADR-0075: a granted permission must re-arm the registry"
+    );
+    // The action is a protected broadcast only from Android 12; below that any app could send it to this exported
+    // receiver and force a re-arm pass, so the receiver ignores it there (it never legitimately arrives).
+    assert!(
+        on_grant.contains("if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return"),
+        "ADR-0075: NotificationExactAlarmReceiver must ignore the broadcast below Android 12, where any app can send it"
+    );
+
+    // The exact-alarm page has no toggle for an app that doesn't declare the permission: say so instead of `ok:true`.
+    let open_settings = squash(fn_body(&plugin, "private fun openSettings(").expect("openSettings"));
+    assert!(
+        open_settings.contains("if (exactAlarmStatus(application) == \"not_declared\") return PluginResponse(false, \"unsupported: "),
+        "ADR-0075: openSettings must refuse the exact-alarm page when SCHEDULE_EXACT_ALARM isn't declared"
+    );
+
+    // iOS: the same reply rule.
+    let ios = live_code(&read("mobiler/plugins/notifications/ios/NotificationsPlugin.swift"));
+    assert!(
+        ios.contains("return NotifReply(true, spec.precision == nil ? \"\" : \"exact\")"),
+        "ADR-0075: iOS schedule must reply \"\" without precision and \"exact\" with it"
+    );
 }
