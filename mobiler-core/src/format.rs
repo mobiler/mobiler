@@ -3,7 +3,8 @@
 //! `view()` builds the `Widget` tree synchronously, but device capabilities/plugins are async, so
 //! locale formatting can't be delegated to the platform's `NumberFormatter`/`Intl` at render time —
 //! it has to run in the core. This module hand-rolls the conventions for the locales Mobiler apps
-//! actually target (Swiss de/fr/it + the common Western locales) instead of pulling in a full ICU
+//! actually target (Swiss de/fr/it, the common Western locales, Ukrainian, Serbian, Polish, Spanish),
+//! following the platform's CLDR conventions, instead of pulling in a full ICU
 //! data bundle, keeping the wasm web shell small.
 //!
 //! ```
@@ -37,6 +38,12 @@ pub enum Locale {
     SrLatn,
     /// Serbian, Cyrillic script — `1.234,50`, `31.12.2026.`, `јануар`.
     SrCyrl,
+    /// Polish — `1234,50` and `12 345,50` (no-break space grouping from five digits, as the platform does),
+    /// `31.12.2026`, `styczeń`.
+    PlPl,
+    /// Spanish (Spain; every `es` tag maps here) — `1234,50` and `12.345,50` (grouping from five digits, as
+    /// the platform does), `31/12/2026`, `enero`.
+    EsEs,
 }
 
 /// A currency. Placement (symbol leading vs trailing) follows the [`Locale`].
@@ -51,6 +58,8 @@ pub enum Currency {
     Uah,
     /// Serbian dinar — trails (`din.` in Latin, `дин.` in Cyrillic, else `RSD`).
     Rsd,
+    /// Polish złoty — trails the amount in every locale (`1234,50 zł`).
+    Pln,
 }
 
 /// A day of the week — the first column of a localized calendar ([`Locale::week_start`]).
@@ -82,6 +91,8 @@ enum Lang {
     Uk,
     SrLatn,
     SrCyrl,
+    Pl,
+    Es,
 }
 
 impl Locale {
@@ -91,11 +102,21 @@ impl Locale {
             Locale::EnUs | Locale::EnGb => (",", "."),
             // Swiss: apostrophe grouping, period decimal (e.g. SSM's "CHF 80'000").
             Locale::DeCh | Locale::FrCh | Locale::ItCh => ("'", "."),
-            Locale::DeDe | Locale::ItIt | Locale::SrLatn | Locale::SrCyrl => (".", ","),
+            Locale::DeDe | Locale::ItIt | Locale::SrLatn | Locale::SrCyrl | Locale::EsEs => (".", ","),
             // French: narrow no-break space grouping, comma decimal.
             Locale::FrFr => ("\u{202f}", ","),
-            // Ukrainian: no-break space grouping, comma decimal.
-            Locale::UkUa => ("\u{a0}", ","),
+            // Ukrainian and Polish: no-break space grouping, comma decimal.
+            Locale::UkUa | Locale::PlPl => ("\u{a0}", ","),
+        }
+    }
+
+    /// CLDR's minimum grouping digits: with 2, an integer part of four digits stays ungrouped
+    /// (`1234`) and grouping starts at five (`12 345`), as Android, iOS and browsers print Polish and
+    /// Spanish.
+    const fn min_grouping(self) -> usize {
+        match self {
+            Locale::PlPl | Locale::EsEs => 2,
+            _ => 1,
         }
     }
 
@@ -108,6 +129,8 @@ impl Locale {
             Locale::UkUa => Lang::Uk,
             Locale::SrLatn => Lang::SrLatn,
             Locale::SrCyrl => Lang::SrCyrl,
+            Locale::PlPl => Lang::Pl,
+            Locale::EsEs => Lang::Es,
         }
     }
 
@@ -133,14 +156,21 @@ impl Locale {
             // Serbian: script wins; default to Cyrillic (the official script) when unspecified.
             ("sr", "latn") => Locale::SrLatn,
             ("sr", _) => Locale::SrCyrl,
+            ("pl", _) => Locale::PlPl,
+            // Every Spanish region gets Spain's conventions (the only Spanish locale).
+            ("es", _) => Locale::EsEs,
             _ => return None,
         })
     }
 }
 
-/// Group an unsigned integer's digit string with `sep` every three digits from the right.
-fn group_digits(digits: &str, sep: &str) -> String {
+/// Group an unsigned integer's digit string with `sep` every three digits from the right, unless it
+/// is shorter than `3 + min_grouping` digits (CLDR minimum grouping digits).
+fn group_digits(digits: &str, sep: &str, min_grouping: usize) -> String {
     let len = digits.len();
+    if len < 3 + min_grouping {
+        return digits.to_string();
+    }
     let mut out = String::with_capacity(len + len / 3 * sep.len());
     for (i, ch) in digits.chars().enumerate() {
         if i > 0 && (len - i).is_multiple_of(3) {
@@ -172,7 +202,7 @@ pub fn format_number(value: f64, decimals: usize, locale: Locale) -> String {
     if negative {
         out.push('-');
     }
-    out.push_str(&group_digits(int_part, group));
+    out.push_str(&group_digits(int_part, group, locale.min_grouping()));
     if let Some(f) = frac_part {
         out.push_str(dec);
         out.push_str(f);
@@ -195,12 +225,13 @@ pub fn format_int(value: i64, locale: Locale) -> String {
     if value < 0 {
         out.push('-');
     }
-    out.push_str(&group_digits(&digits, group));
+    out.push_str(&group_digits(&digits, group, locale.min_grouping()));
     out
 }
 
 /// Format a monetary amount (always two fraction digits). Symbol placement follows `locale`:
-/// CHF/USD/GBP lead; EUR trails in de-DE/fr-FR/it-IT and leads elsewhere.
+/// CHF/USD/GBP lead; EUR trails in de-DE/fr-FR/it-IT/pl-PL/es-ES and leads elsewhere; UAH, RSD and
+/// PLN trail.
 ///
 /// ```
 /// use mobiler_core::format::{format_currency, Currency, Locale};
@@ -215,7 +246,7 @@ pub fn format_currency(value: f64, currency: Currency, locale: Locale) -> String
         Currency::Usd => format!("${num}"),
         Currency::Gbp => format!("£{num}"),
         Currency::Eur => match locale {
-            Locale::DeDe | Locale::FrFr | Locale::ItIt => format!("{num} €"),
+            Locale::DeDe | Locale::FrFr | Locale::ItIt | Locale::PlPl | Locale::EsEs => format!("{num} €"),
             _ => format!("€{num}"),
         },
         Currency::Uah => format!("{num} ₴"),
@@ -224,6 +255,7 @@ pub fn format_currency(value: f64, currency: Currency, locale: Locale) -> String
             Locale::SrCyrl => format!("{num} дин."),
             _ => format!("{num} RSD"),
         },
+        Currency::Pln => format!("{num} zł"),
     }
 }
 
@@ -257,6 +289,37 @@ const MONTHS_SR_CYRL: [&str; 12] = [
     "новембар", "децембар",
 ];
 
+// Polish standalone (nominative) month names.
+const MONTHS_PL: [&str; 12] = [
+    "styczeń", "luty", "marzec", "kwiecień", "maj", "czerwiec", "lipiec", "sierpień", "wrzesień",
+    "październik", "listopad", "grudzień",
+];
+const MONTHS_ES: [&str; 12] = [
+    "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre",
+    "octubre", "noviembre", "diciembre",
+];
+
+// Genitive month names for "day month year" dates, where Polish and Ukrainian decline the month
+// ("31 grudnia", "5 травня"). Only `format_date_long` uses them.
+const MONTHS_PL_GEN: [&str; 12] = [
+    "stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia", "września",
+    "października", "listopada", "grudnia",
+];
+const MONTHS_UK_GEN: [&str; 12] = [
+    "січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня",
+    "жовтня", "листопада", "грудня",
+];
+
+/// The month as it reads after a day number: genitive in Polish and Ukrainian, else [`month_name`].
+fn month_in_date(month: u32, locale: Locale) -> &'static str {
+    let idx = (month.clamp(1, 12) - 1) as usize;
+    match locale.lang() {
+        Lang::Pl => MONTHS_PL_GEN[idx],
+        Lang::Uk => MONTHS_UK_GEN[idx],
+        _ => month_name(month, locale),
+    }
+}
+
 /// The localized full month name (`month` is 1–12, clamped).
 #[must_use]
 pub fn month_name(month: u32, locale: Locale) -> &'static str {
@@ -269,6 +332,8 @@ pub fn month_name(month: u32, locale: Locale) -> &'static str {
         Lang::Uk => MONTHS_UK[idx],
         Lang::SrLatn => MONTHS_SR_LATN[idx],
         Lang::SrCyrl => MONTHS_SR_CYRL[idx],
+        Lang::Pl => MONTHS_PL[idx],
+        Lang::Es => MONTHS_ES[idx],
     }
 }
 
@@ -292,6 +357,9 @@ const WEEKDAYS_IT: [&str; 7] = ["D", "L", "M", "M", "G", "V", "S"];
 const WEEKDAYS_UK: [&str; 7] = ["Нд", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
 const WEEKDAYS_SR_LATN: [&str; 7] = ["N", "P", "U", "S", "Č", "P", "S"];
 const WEEKDAYS_SR_CYRL: [&str; 7] = ["Н", "П", "У", "С", "Ч", "П", "С"];
+const WEEKDAYS_PL: [&str; 7] = ["N", "P", "W", "Ś", "C", "P", "S"];
+// Spanish uses X for miércoles so it differs from martes.
+const WEEKDAYS_ES: [&str; 7] = ["D", "L", "M", "X", "J", "V", "S"];
 
 /// The localized narrow weekday label for a calendar header. `sun0` is 0 = Sunday … 6 = Saturday
 /// and wraps, so `weekday_short(start + i, …)` walks a week from any start day.
@@ -306,16 +374,22 @@ pub fn weekday_short(sun0: u8, locale: Locale) -> &'static str {
         Lang::Uk => WEEKDAYS_UK[idx],
         Lang::SrLatn => WEEKDAYS_SR_LATN[idx],
         Lang::SrCyrl => WEEKDAYS_SR_CYRL[idx],
+        Lang::Pl => WEEKDAYS_PL[idx],
+        Lang::Es => WEEKDAYS_ES[idx],
     }
 }
 
-/// A calendar title: the localized month name, capitalized, then the year (`"Septembar 2026"`).
+/// A calendar title: the localized month name, capitalized, then the year (`"Septembar 2026"`;
+/// Spanish puts "de" between them, as the platform does: `"Diciembre de 2026"`).
 #[must_use]
 pub fn month_year(year: u32, month: u32, locale: Locale) -> String {
     let name = month_name(month, locale);
     let mut chars = name.chars();
     let capitalized: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
-    format!("{capitalized} {year}")
+    match locale.lang() {
+        Lang::Es => format!("{capitalized} de {year}"),
+        _ => format!("{capitalized} {year}"),
+    }
 }
 
 /// Numeric date in the locale's conventional order/separator.
@@ -329,8 +403,8 @@ pub fn month_year(year: u32, month: u32, locale: Locale) -> String {
 pub fn format_date(year: i32, month: u32, day: u32, locale: Locale) -> String {
     match locale {
         Locale::EnUs => format!("{month:02}/{day:02}/{year}"),
-        Locale::EnGb | Locale::FrFr | Locale::ItIt => format!("{day:02}/{month:02}/{year}"),
-        Locale::DeCh | Locale::FrCh | Locale::ItCh | Locale::DeDe | Locale::UkUa => {
+        Locale::EnGb | Locale::FrFr | Locale::ItIt | Locale::EsEs => format!("{day:02}/{month:02}/{year}"),
+        Locale::DeCh | Locale::FrCh | Locale::ItCh | Locale::DeDe | Locale::UkUa | Locale::PlPl => {
             format!("{day:02}.{month:02}.{year}")
         }
         // Serbian uses a trailing dot: "31.12.2026."
@@ -338,7 +412,8 @@ pub fn format_date(year: i32, month: u32, day: u32, locale: Locale) -> String {
     }
 }
 
-/// Long date with the localized month name (e.g. `"5. Januar 2026"`, `"January 5, 2026"`).
+/// Long date with the localized month name (e.g. `"5. Januar 2026"`, `"January 5, 2026"`). Polish and
+/// Ukrainian use the genitive month (`"31 grudnia 2026"`, `"5 травня 2026 р."`), as the platform does.
 ///
 /// ```
 /// use mobiler_core::format::{format_date_long, Locale};
@@ -347,15 +422,18 @@ pub fn format_date(year: i32, month: u32, day: u32, locale: Locale) -> String {
 /// ```
 #[must_use]
 pub fn format_date_long(year: i32, month: u32, day: u32, locale: Locale) -> String {
-    let m = month_name(month, locale);
+    let m = month_in_date(month, locale);
     match locale.lang() {
         Lang::En => match locale {
             Locale::EnUs => format!("{m} {day}, {year}"),
             _ => format!("{day} {m} {year}"),
         },
-        // German + Serbian use the ordinal dot after the day; French/Italian/Ukrainian do not.
+        // German + Serbian use the ordinal dot after the day; French/Italian/Polish/Ukrainian do not.
         Lang::De | Lang::SrLatn | Lang::SrCyrl => format!("{day}. {m} {year}"),
-        Lang::Fr | Lang::It | Lang::Uk => format!("{day} {m} {year}"),
+        Lang::Fr | Lang::It | Lang::Pl => format!("{day} {m} {year}"),
+        // Ukrainian closes the year with "р." (рік), as the platform does.
+        Lang::Uk => format!("{day} {m} {year} р."),
+        Lang::Es => format!("{day} de {m} de {year}"),
     }
 }
 
@@ -428,7 +506,64 @@ mod tests {
         // dd.MM.yyyy (no trailing dot), nominative month name, day-month-year long form.
         assert_eq!(format_date(2026, 12, 31, Locale::UkUa), "31.12.2026");
         assert_eq!(month_name(1, Locale::UkUa), "січень");
-        assert_eq!(format_date_long(2026, 5, 5, Locale::UkUa), "5 травень 2026");
+        assert_eq!(format_date_long(2026, 5, 5, Locale::UkUa), "5 травня 2026 р.");
+        assert_eq!(format_date_long(2026, 11, 30, Locale::UkUa), "30 листопада 2026 р.");
+        assert_eq!(month_name(5, Locale::UkUa), "травень");
+        assert_eq!(month_year(2026, 5, Locale::UkUa), "Травень 2026");
+    }
+
+    #[test]
+    fn polish() {
+        assert_eq!(format_int(1234, Locale::PlPl), "1234");
+        assert_eq!(format_int(12345, Locale::PlPl), "12\u{a0}345");
+        assert_eq!(format_int(-1234, Locale::PlPl), "-1234");
+        assert_eq!(format_int(-12345, Locale::PlPl), "-12\u{a0}345");
+        assert_eq!(format_number(1234.5, 2, Locale::PlPl), "1234,50");
+        assert_eq!(format_number(-1234.5, 2, Locale::PlPl), "-1234,50");
+        assert_eq!(format_number(9999.999, 2, Locale::PlPl), "10\u{a0}000,00");
+        assert_eq!(format_number(1234567.5, 2, Locale::PlPl), "1\u{a0}234\u{a0}567,50");
+        assert_eq!(format_currency(1234.5, Currency::Eur, Locale::PlPl), "1234,50 €");
+        assert_eq!(format_date(2026, 12, 31, Locale::PlPl), "31.12.2026");
+        // Long dates take the genitive ("31 grudnia"); the month name alone stays nominative.
+        assert_eq!(format_date_long(2026, 12, 31, Locale::PlPl), "31 grudnia 2026");
+        assert_eq!(format_date_long(2026, 9, 1, Locale::PlPl), "1 września 2026");
+        assert_eq!(month_name(12, Locale::PlPl), "grudzień");
+        assert_eq!(month_name(10, Locale::PlPl), "październik");
+        assert_eq!(month_year(2026, 12, Locale::PlPl), "Grudzień 2026");
+        let pl: Vec<&str> = (0..7).map(|i| weekday_short(i, Locale::PlPl)).collect();
+        assert_eq!(pl, ["N", "P", "W", "Ś", "C", "P", "S"]);
+        assert_eq!(Locale::PlPl.week_start(), Weekday::Monday);
+    }
+
+    #[test]
+    fn polish_zloty() {
+        assert_eq!(format_currency(1234.5, Currency::Pln, Locale::PlPl), "1234,50 zł");
+        assert_eq!(format_currency(12345.5, Currency::Pln, Locale::PlPl), "12\u{a0}345,50 zł");
+        assert_eq!(format_currency(1234.5, Currency::Pln, Locale::EnUs), "1,234.50 zł");
+    }
+
+    #[test]
+    fn spanish() {
+        assert_eq!(format_int(1234, Locale::EsEs), "1234");
+        assert_eq!(format_int(12345, Locale::EsEs), "12.345");
+        assert_eq!(format_number(1234.5, 2, Locale::EsEs), "1234,50");
+        assert_eq!(format_number(12345.5, 2, Locale::EsEs), "12.345,50");
+        assert_eq!(format_currency(1234.5, Currency::Eur, Locale::EsEs), "1234,50 €");
+        assert_eq!(format_date(2026, 1, 5, Locale::EsEs), "05/01/2026");
+        assert_eq!(format_date_long(2026, 1, 5, Locale::EsEs), "5 de enero de 2026");
+        assert_eq!(month_name(1, Locale::EsEs), "enero");
+        assert_eq!(month_year(2026, 12, Locale::EsEs), "Diciembre de 2026");
+        let es: Vec<&str> = (0..7).map(|i| weekday_short(i, Locale::EsEs)).collect();
+        assert_eq!(es, ["D", "L", "M", "X", "J", "V", "S"]);
+        assert_eq!(Locale::EsEs.week_start(), Weekday::Monday);
+    }
+
+    #[test]
+    fn existing_locales_still_group_four_digits() {
+        assert_eq!(format_int(1234, Locale::DeDe), "1.234");
+        assert_eq!(format_int(1234, Locale::UkUa), "1\u{a0}234");
+        assert_eq!(format_int(1234, Locale::EnUs), "1,234");
+        assert_eq!(format_number(1234.5, 2, Locale::FrFr), "1\u{202f}234,50");
     }
 
     #[test]
@@ -448,6 +583,12 @@ mod tests {
         assert_eq!(Locale::from_tag("sr-Latn-RS"), Some(Locale::SrLatn));
         assert_eq!(Locale::from_tag("sr"), Some(Locale::SrCyrl));
         assert_eq!(Locale::from_tag("sr-RS"), Some(Locale::SrCyrl));
+        assert_eq!(Locale::from_tag("pl"), Some(Locale::PlPl));
+        assert_eq!(Locale::from_tag("pl_PL"), Some(Locale::PlPl));
+        assert_eq!(Locale::from_tag("es"), Some(Locale::EsEs));
+        assert_eq!(Locale::from_tag("ES"), Some(Locale::EsEs));
+        assert_eq!(Locale::from_tag("es-MX"), Some(Locale::EsEs));
+        assert_eq!(Locale::from_tag("es-419"), Some(Locale::EsEs));
         assert_eq!(Locale::from_tag("ja-JP"), None);
     }
 
