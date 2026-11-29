@@ -59,6 +59,9 @@ weekday header) and the `Locale` mapping.
   `EsEs` only. Negative numbers count digits without the sign (`-1234`, `-12 345`).
 - Ukrainian genitive for long dates: `січня лютого березня квітня травня червня липня серпня вересня жовтня
   листопада грудня`. `month_name` and `month_year` stay nominative for every locale.
+  > *Amended 2026-11-29 (final review): matching the platform also means Ukrainian long dates end with `р.`
+  > (`5 травня 2026 р.`, CLDR `d MMMM y 'р'.`) and the Spanish calendar title has `de`
+  > (`Diciembre de 2026`, CLDR `MMMM 'de' y`; capitalized as every title is). The first draft had both without.*
 - The space before a trailing currency symbol stays a plain space, as for every existing locale.
 
 ## Records and docs
