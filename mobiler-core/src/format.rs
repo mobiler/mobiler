@@ -57,6 +57,8 @@ pub enum Currency {
     Uah,
     /// Serbian dinar — trails (`din.` in Latin, `дин.` in Cyrillic, else `RSD`).
     Rsd,
+    /// Polish złoty — trails the amount in every locale (`1234,50 zł`).
+    Pln,
 }
 
 /// A day of the week — the first column of a localized calendar ([`Locale::week_start`]).
@@ -251,6 +253,7 @@ pub fn format_currency(value: f64, currency: Currency, locale: Locale) -> String
             Locale::SrCyrl => format!("{num} дин."),
             _ => format!("{num} RSD"),
         },
+        Currency::Pln => format!("{num} zł"),
     }
 }
 
@@ -522,6 +525,13 @@ mod tests {
         let pl: Vec<&str> = (0..7).map(|i| weekday_short(i, Locale::PlPl)).collect();
         assert_eq!(pl, ["N", "P", "W", "Ś", "C", "P", "S"]);
         assert_eq!(Locale::PlPl.week_start(), Weekday::Monday);
+    }
+
+    #[test]
+    fn polish_zloty() {
+        assert_eq!(format_currency(1234.5, Currency::Pln, Locale::PlPl), "1234,50 zł");
+        assert_eq!(format_currency(12345.5, Currency::Pln, Locale::PlPl), "12\u{a0}345,50 zł");
+        assert_eq!(format_currency(1234.5, Currency::Pln, Locale::EnUs), "1,234.50 zł");
     }
 
     #[test]
