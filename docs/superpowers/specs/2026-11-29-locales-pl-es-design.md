@@ -49,7 +49,7 @@ weekday header) and the `Locale` mapping.
 | `format_date_long` | `31 grudnia 2026` (genitive) | `5 de enero de 2026` |
 | `month_name` (nominative) | `styczeń luty marzec kwiecień maj czerwiec lipiec sierpień wrzesień październik listopad grudzień` | `enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre` |
 | genitive (long dates only) | `stycznia lutego marca kwietnia maja czerwca lipca sierpnia września października listopada grudnia` | (not used) |
-| `month_year` | `Grudzień 2026` | `Diciembre 2026` |
+| `month_year` | `Grudzień 2026` | `Diciembre de 2026` |
 | `weekday_short`, Sunday first | `N P W Ś C P S` | `D L M X J V S` |
 | `week_start` | Monday | Monday |
 | EUR | `1234,50 €` (trails) | `1234,50 €` (trails) |

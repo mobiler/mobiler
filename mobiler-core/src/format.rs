@@ -230,7 +230,8 @@ pub fn format_int(value: i64, locale: Locale) -> String {
 }
 
 /// Format a monetary amount (always two fraction digits). Symbol placement follows `locale`:
-/// CHF/USD/GBP lead; EUR trails in de-DE/fr-FR/it-IT and leads elsewhere.
+/// CHF/USD/GBP lead; EUR trails in de-DE/fr-FR/it-IT/pl-PL/es-ES and leads elsewhere; UAH, RSD and
+/// PLN trail.
 ///
 /// ```
 /// use mobiler_core::format::{format_currency, Currency, Locale};
@@ -378,13 +379,17 @@ pub fn weekday_short(sun0: u8, locale: Locale) -> &'static str {
     }
 }
 
-/// A calendar title: the localized month name, capitalized, then the year (`"Septembar 2026"`).
+/// A calendar title: the localized month name, capitalized, then the year (`"Septembar 2026"`;
+/// Spanish puts "de" between them, as the platform does: `"Diciembre de 2026"`).
 #[must_use]
 pub fn month_year(year: u32, month: u32, locale: Locale) -> String {
     let name = month_name(month, locale);
     let mut chars = name.chars();
     let capitalized: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
-    format!("{capitalized} {year}")
+    match locale.lang() {
+        Lang::Es => format!("{capitalized} de {year}"),
+        _ => format!("{capitalized} {year}"),
+    }
 }
 
 /// Numeric date in the locale's conventional order/separator.
@@ -408,7 +413,7 @@ pub fn format_date(year: i32, month: u32, day: u32, locale: Locale) -> String {
 }
 
 /// Long date with the localized month name (e.g. `"5. Januar 2026"`, `"January 5, 2026"`). Polish and
-/// Ukrainian use the genitive month (`"31 grudnia 2026"`, `"5 травня 2026"`), as the platform does.
+/// Ukrainian use the genitive month (`"31 grudnia 2026"`, `"5 травня 2026 р."`), as the platform does.
 ///
 /// ```
 /// use mobiler_core::format::{format_date_long, Locale};
@@ -423,9 +428,11 @@ pub fn format_date_long(year: i32, month: u32, day: u32, locale: Locale) -> Stri
             Locale::EnUs => format!("{m} {day}, {year}"),
             _ => format!("{day} {m} {year}"),
         },
-        // German + Serbian use the ordinal dot after the day; French/Italian/Ukrainian do not.
+        // German + Serbian use the ordinal dot after the day; French/Italian/Polish/Ukrainian do not.
         Lang::De | Lang::SrLatn | Lang::SrCyrl => format!("{day}. {m} {year}"),
-        Lang::Fr | Lang::It | Lang::Uk | Lang::Pl => format!("{day} {m} {year}"),
+        Lang::Fr | Lang::It | Lang::Pl => format!("{day} {m} {year}"),
+        // Ukrainian closes the year with "р." (рік), as the platform does.
+        Lang::Uk => format!("{day} {m} {year} р."),
         Lang::Es => format!("{day} de {m} de {year}"),
     }
 }
@@ -499,8 +506,8 @@ mod tests {
         // dd.MM.yyyy (no trailing dot), nominative month name, day-month-year long form.
         assert_eq!(format_date(2026, 12, 31, Locale::UkUa), "31.12.2026");
         assert_eq!(month_name(1, Locale::UkUa), "січень");
-        assert_eq!(format_date_long(2026, 5, 5, Locale::UkUa), "5 травня 2026");
-        assert_eq!(format_date_long(2026, 11, 30, Locale::UkUa), "30 листопада 2026");
+        assert_eq!(format_date_long(2026, 5, 5, Locale::UkUa), "5 травня 2026 р.");
+        assert_eq!(format_date_long(2026, 11, 30, Locale::UkUa), "30 листопада 2026 р.");
         assert_eq!(month_name(5, Locale::UkUa), "травень");
         assert_eq!(month_year(2026, 5, Locale::UkUa), "Травень 2026");
     }
@@ -545,7 +552,7 @@ mod tests {
         assert_eq!(format_date(2026, 1, 5, Locale::EsEs), "05/01/2026");
         assert_eq!(format_date_long(2026, 1, 5, Locale::EsEs), "5 de enero de 2026");
         assert_eq!(month_name(1, Locale::EsEs), "enero");
-        assert_eq!(month_year(2026, 12, Locale::EsEs), "Diciembre 2026");
+        assert_eq!(month_year(2026, 12, Locale::EsEs), "Diciembre de 2026");
         let es: Vec<&str> = (0..7).map(|i| weekday_short(i, Locale::EsEs)).collect();
         assert_eq!(es, ["D", "L", "M", "X", "J", "V", "S"]);
         assert_eq!(Locale::EsEs.week_start(), Weekday::Monday);
