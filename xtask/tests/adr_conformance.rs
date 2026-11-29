@@ -637,8 +637,9 @@ fn adr_0050_every_tab_bar_and_rail_draws_the_badge() {
     let swift = ["demos/barbershop/iOS/Sources/Render.swift", "mobiler/templates/iOS/Sources/Render.swift"];
     for path in swift {
         let text = read(path);
-        let bar = region(&text, "if showBottomTabs && !tabs.isEmpty", "private var navRail", path);
-        let rail = region(&text, "private var navRail", "private var navTransition", path);
+        // Both live in TabbedUnit (ADR-0076): the tab buttons (classic bar and glass capsule), then the rail.
+        let bar = region(&text, "private var tabButtons", "private var navRail", path);
+        let rail = region(&text, "private var navRail", "// ADR-0050: a tab's badge", path);
         for (name, part) in [("bottom bar", bar), ("rail", rail)] {
             assert!(part.contains("tabBadgeMark(") && part.contains("tabSpoken(tab)"), "ADR-0050: {path} {name} doesn't draw the badge");
         }
@@ -2203,10 +2204,14 @@ fn adr_0075_exact_alarms_are_opt_in_and_honest() {
     );
 }
 
-/// The body of the function that encloses the first `needle`: the nearest `fun ` declaration before it.
+/// The body of the top-level function that encloses the first `needle`: the nearest unindented `fun ` /
+/// `private fun ` / `internal fun ` declaration before it (a local `fun` inside it is skipped).
 fn enclosing_kotlin_fn<'a>(code: &'a str, needle: &str) -> Option<&'a str> {
     let at = code.find(needle)?;
-    let start = code[..at].rfind("fun ")?;
+    let start = ["\nfun ", "\nprivate fun ", "\ninternal fun "]
+        .iter()
+        .filter_map(|d| code[..at].rfind(d).map(|i| i + 1))
+        .max()?;
     let sig_end = start + code[start..].find('(')? + 1;
     let body = fn_body(&code[start..], &code[start..sig_end])?;
     // The body must actually contain the needle (a later top-level function would not).
@@ -2216,7 +2221,6 @@ fn enclosing_kotlin_fn<'a>(code: &'a str, needle: &str) -> Option<&'a str> {
 /// ADR-0076: in a push/pop the whole screen moves (its bars inside the animated unit), each shell uses its
 /// platform's native motion, and there is one snackbar outside the units.
 #[test]
-#[ignore = "ADR-0076: enabled once both shells land (plan Task 4)"]
 fn adr_0076_screens_move_whole_with_native_motion() {
     let kotlin = [
         "demos/barbershop/Android/app/src/main/java/dev/mobiler/barbershop/MainActivity.kt",

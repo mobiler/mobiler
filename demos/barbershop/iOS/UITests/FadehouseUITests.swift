@@ -33,4 +33,28 @@ final class FadehouseUITests: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 20), "tapping Back should return to the services grid")
         XCTAssertFalse(app.buttons["Book this"].exists, "the detail should be gone once back on the grid")
     }
+
+    /// ADR-0076: a push to an untabbed screen with a bottom bar and back. The whole screen moves, bars included:
+    /// the pushed screen shows its title and Done without the tabs, and back on the root the tabs return.
+    func testPushWithoutTabsAndBackRestoresTabs() throws {
+        let app = XCUIApplication(bundleIdentifier: "dev.mobiler.barbershop")
+        app.launch()
+
+        let profile = app.buttons["Profile"]
+        XCTAssertTrue(profile.waitForExistence(timeout: 20), "the Profile tab should appear")
+        profile.tap()
+
+        let push = app.buttons["Push without tabs"]
+        XCTAssertTrue(push.waitForExistence(timeout: 20), "the Transitions card should appear")
+        push.tap()
+
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 20), "the pushed screen's bottom bar should show Done")
+        XCTAssertTrue(app.staticTexts["Transition check"].exists, "the pushed screen's title should show")
+        XCTAssertFalse(app.buttons["Profile"].exists, "the pushed screen has no tabs")
+
+        done.tap()
+        XCTAssertTrue(profile.waitForExistence(timeout: 20), "back on the root, the tabs return")
+        XCTAssertFalse(app.buttons["Done"].exists, "the pushed screen should be gone")
+    }
 }
