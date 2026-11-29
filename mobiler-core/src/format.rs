@@ -3,7 +3,8 @@
 //! `view()` builds the `Widget` tree synchronously, but device capabilities/plugins are async, so
 //! locale formatting can't be delegated to the platform's `NumberFormatter`/`Intl` at render time —
 //! it has to run in the core. This module hand-rolls the conventions for the locales Mobiler apps
-//! actually target (Swiss de/fr/it + the common Western locales) instead of pulling in a full ICU
+//! actually target (Swiss de/fr/it, the common Western locales, Ukrainian, Serbian, Polish, Spanish),
+//! following the platform's CLDR conventions, instead of pulling in a full ICU
 //! data bundle, keeping the wasm web shell small.
 //!
 //! ```

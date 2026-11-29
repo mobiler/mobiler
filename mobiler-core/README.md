@@ -63,7 +63,9 @@ pub type App = MobilerShell<Counter>;
 - **Accessibility** — `a11y(child, label)` (+ `with_a11y_hint` / `with_a11y_role`) names any
   widget for VoiceOver / TalkBack.
 - **Localization** — `format` (synchronous, ICU-free locale-aware currency / number / date
-  formatting via `Locale` + `Currency`, plus `weekday_short` / `month_year` and
+  formatting via `Locale` + `Currency` — en-US/GB, Swiss and German/French/Italian, Ukrainian,
+  Serbian Latin/Cyrillic, Polish and Spanish, following the platform's own conventions — plus
+  `weekday_short` / `month_year` and
   `Locale::week_start` for a localized `calendar_in`) and `i18n` (`negotiate` a device
   language + a tiny fallback-aware `Catalog` for translating UI strings in `view`).
 - **Tab badges** — `with_tab_dot(tab, label)` and `with_tab_count(tab, count, label)` put a dot or
