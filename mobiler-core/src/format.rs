@@ -294,6 +294,27 @@ const MONTHS_ES: [&str; 12] = [
     "octubre", "noviembre", "diciembre",
 ];
 
+// Genitive month names for "day month year" dates, where Polish and Ukrainian decline the month
+// ("31 grudnia", "5 травня"). Only `format_date_long` uses them.
+const MONTHS_PL_GEN: [&str; 12] = [
+    "stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia", "września",
+    "października", "listopada", "grudnia",
+];
+const MONTHS_UK_GEN: [&str; 12] = [
+    "січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня",
+    "жовтня", "листопада", "грудня",
+];
+
+/// The month as it reads after a day number: genitive in Polish and Ukrainian, else [`month_name`].
+fn month_in_date(month: u32, locale: Locale) -> &'static str {
+    let idx = (month.clamp(1, 12) - 1) as usize;
+    match locale.lang() {
+        Lang::Pl => MONTHS_PL_GEN[idx],
+        Lang::Uk => MONTHS_UK_GEN[idx],
+        _ => month_name(month, locale),
+    }
+}
+
 /// The localized full month name (`month` is 1–12, clamped).
 #[must_use]
 pub fn month_name(month: u32, locale: Locale) -> &'static str {
@@ -382,7 +403,8 @@ pub fn format_date(year: i32, month: u32, day: u32, locale: Locale) -> String {
     }
 }
 
-/// Long date with the localized month name (e.g. `"5. Januar 2026"`, `"January 5, 2026"`).
+/// Long date with the localized month name (e.g. `"5. Januar 2026"`, `"January 5, 2026"`). Polish and
+/// Ukrainian use the genitive month (`"31 grudnia 2026"`, `"5 травня 2026"`), as the platform does.
 ///
 /// ```
 /// use mobiler_core::format::{format_date_long, Locale};
@@ -391,7 +413,7 @@ pub fn format_date(year: i32, month: u32, day: u32, locale: Locale) -> String {
 /// ```
 #[must_use]
 pub fn format_date_long(year: i32, month: u32, day: u32, locale: Locale) -> String {
-    let m = month_name(month, locale);
+    let m = month_in_date(month, locale);
     match locale.lang() {
         Lang::En => match locale {
             Locale::EnUs => format!("{m} {day}, {year}"),
@@ -473,7 +495,10 @@ mod tests {
         // dd.MM.yyyy (no trailing dot), nominative month name, day-month-year long form.
         assert_eq!(format_date(2026, 12, 31, Locale::UkUa), "31.12.2026");
         assert_eq!(month_name(1, Locale::UkUa), "січень");
-        assert_eq!(format_date_long(2026, 5, 5, Locale::UkUa), "5 травень 2026");
+        assert_eq!(format_date_long(2026, 5, 5, Locale::UkUa), "5 травня 2026");
+        assert_eq!(format_date_long(2026, 11, 30, Locale::UkUa), "30 листопада 2026");
+        assert_eq!(month_name(5, Locale::UkUa), "травень");
+        assert_eq!(month_year(2026, 5, Locale::UkUa), "Травень 2026");
     }
 
     #[test]
@@ -488,6 +513,9 @@ mod tests {
         assert_eq!(format_number(1234567.5, 2, Locale::PlPl), "1\u{a0}234\u{a0}567,50");
         assert_eq!(format_currency(1234.5, Currency::Eur, Locale::PlPl), "1234,50 €");
         assert_eq!(format_date(2026, 12, 31, Locale::PlPl), "31.12.2026");
+        // Long dates take the genitive ("31 grudnia"); the month name alone stays nominative.
+        assert_eq!(format_date_long(2026, 12, 31, Locale::PlPl), "31 grudnia 2026");
+        assert_eq!(format_date_long(2026, 9, 1, Locale::PlPl), "1 września 2026");
         assert_eq!(month_name(12, Locale::PlPl), "grudzień");
         assert_eq!(month_name(10, Locale::PlPl), "październik");
         assert_eq!(month_year(2026, 12, Locale::PlPl), "Grudzień 2026");
