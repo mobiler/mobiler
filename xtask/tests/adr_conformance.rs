@@ -2238,7 +2238,7 @@ fn adr_0076_screens_move_whole_with_native_motion() {
             assert!(tabbed.contains(bar), "ADR-0076: {path} TabbedUnit must draw {bar}");
         }
         assert_eq!(code.matches("SnackbarHost(").count(), 1, "ADR-0076: {path} must have exactly one SnackbarHost");
-        let transition = fn_body(&code, "navTransition()").unwrap_or_else(|| panic!("ADR-0076: {path} has no navTransition"));
+        let transition = fn_body(&code, ".navTransition(").unwrap_or_else(|| panic!("ADR-0076: {path} has no navTransition"));
         assert!(transition.contains("navMotion("), "ADR-0076: {path} navTransition must take its values from navMotion");
         let motion = fn_body(&code, "internal fun navMotion(").unwrap_or_else(|| panic!("ADR-0076: {path} has no navMotion"));
         motions.push(motion.to_string());
