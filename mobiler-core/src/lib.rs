@@ -2770,6 +2770,15 @@ mod tests {
             calendar_in(Locale::EnUs, 2026, 9, None, &[], |_| Ev::Tap),
             Widget::Calendar { leading_blanks: 2, ref markers, .. } if markers.is_empty()
         ));
+        // Polish: nominative month title, Monday-first header. 1 December 2026 is a Tuesday.
+        let Widget::Calendar { title, weekday_labels, leading_blanks, .. } =
+            calendar_in(Locale::PlPl, 2026, 12, None, &[], |_| Ev::Tap)
+        else {
+            panic!("not a calendar")
+        };
+        assert_eq!(title, "Grudzień 2026");
+        assert_eq!(weekday_labels, ["P", "W", "Ś", "C", "P", "S", "N"]);
+        assert_eq!(leading_blanks, 1);
     }
 
     #[test]
