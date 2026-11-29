@@ -57,7 +57,7 @@ edition = "2021"
 [workspace]
 
 [dependencies]
-mobiler-web = "0.51"
+mobiler-web = "0.52"
 app-core = { path = "../app-core" }
 ```
 
