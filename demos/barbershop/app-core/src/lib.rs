@@ -5,7 +5,7 @@
 
 use mobiler_core::{
     Photo, PhotoError, PhotoOptions,
-    A11yRole, a11y, with_a11y_hint, with_a11y_role, Appearance, with_appearance, display, headline, FamilyRole, TypeScale, TypeSpec, Radius, Shapes,
+    A11yRole, a11y, with_a11y_hint, with_a11y_role, Appearance, with_appearance, scaffold_back, display, headline, FamilyRole, TypeScale, TypeSpec, Radius, Shapes,
     map, marker_titled, with_markers, with_extended_fab, with_icon, with_initials, with_avatar_size, avatar, with_columns, steps, with_step_caption, with_bottom_bar, with_ios_glass_tabs,
     BoxAlign, ButtonOpts, ButtonStyle, Caption, CardStyle, ChartLegendItem, ChartRefLine, ChartRegion,
     ChartSeries, ChartTick, Confirm, Corner, Cx, Density, FontFamily, Icon, ImageRatio,
@@ -57,6 +57,11 @@ const POSTER_NAME: &str = "fadehouse.png";
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum Msg {
     SelectTab(Tab),
+    /// Profile "Transitions" card (device check for ADR-0076): push an untabbed screen with a bottom bar,
+    /// or push a screen inside the Profile tab, and come back.
+    OpenNavCheck,
+    OpenNavCheckInTab,
+    CloseNavCheck,
     SelectCategory(String),
     SelectAudience(Audience),
     /// Services tab master-detail (Widget::Split): select a service → show its detail pane.
@@ -334,8 +339,20 @@ struct Barber {
     image: &'static str,
 }
 
+/// Which transition device-check screen is pushed (ADR-0076).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum NavCheck {
+    #[default]
+    Off,
+    /// Depth 2, no tabs, one wide bottom-bar button: the case Quit Sitting recorded.
+    Pushed,
+    /// Depth 2 inside the Profile tab: the tab bar stays put.
+    InTab,
+}
+
 pub struct Model {
     tab: Tab,
+    nav_check: NavCheck,
     category: String,
     audience: Audience,
     search: String,
@@ -483,6 +500,7 @@ impl Default for Model {
     fn default() -> Self {
         Self {
             tab: Tab::Home,
+            nav_check: NavCheck::Off,
             category: "All".to_string(),
             audience: Audience::Men,
             search: String::new(),
@@ -617,6 +635,9 @@ impl MobilerApp for FadeHouse {
     fn update(&self, msg: Msg, model: &mut Model, cx: &mut Cx<Msg>) {
         match msg {
             Msg::SelectTab(t) => model.tab = t,
+            Msg::OpenNavCheck => model.nav_check = NavCheck::Pushed,
+            Msg::OpenNavCheckInTab => model.nav_check = NavCheck::InTab,
+            Msg::CloseNavCheck => model.nav_check = NavCheck::Off,
             Msg::SelectCategory(c) => model.category = c,
             Msg::SelectAudience(a) => model.audience = a,
             Msg::SelectService(i) => model.selected_service = Some(i),
@@ -1486,6 +1507,10 @@ impl MobilerApp for FadeHouse {
             Tab::Feed => ("Feed", feed_screen(model)),
             Tab::Profile => ("Profile", profile_screen(model)),
         };
+        // Transition device check (ADR-0076): a pushed screen replaces the tab root until Done / back.
+        if model.nav_check != NavCheck::Off {
+            return with_theme(nav_check_screen(model.nav_check, tabs, model.appearance), theme);
+        }
         // Themed Scaffold + icon tab bar + a "book now" floating action button.
         let mut root = with_extended_fab(with_appearance(scaffold(title_text, true, tabs, body), model.appearance), Icon::Calendar, "Book", Msg::Book);
         // The Bookings tab is pull-to-refresh (the app owns `refreshing`).
@@ -1530,6 +1555,28 @@ impl MobilerApp for FadeHouse {
             ),
             theme,
         )
+    }
+}
+
+/// The pushed screens of the Profile "Transitions" card. `Pushed` is the requester's case: no tabs and one
+/// wide bottom-bar button, popping back to a tab root. `InTab` keeps the tab bar (a push inside a tab).
+fn nav_check_screen(which: NavCheck, tabs: Vec<mobiler_core::Tab>, appearance: Appearance) -> Widget {
+    let rows = |what: &str| {
+        column(
+            (1..=8)
+                .map(|i| text(format!("{what} row {i}: watch the bars and this text during the transition.")))
+                .collect(),
+        )
+    };
+    match which {
+        NavCheck::InTab => with_appearance(
+            scaffold_back("Transition check (tab)", true, tabs, rows("In-tab"), Msg::CloseNavCheck),
+            appearance,
+        ),
+        _ => with_bottom_bar(
+            with_appearance(scaffold_back("Transition check", true, vec![], rows("Pushed"), Msg::CloseNavCheck), appearance),
+            vec![button_with("Done", ButtonStyle::Filled, Msg::CloseNavCheck, ButtonOpts::default().wide())],
+        ),
     }
 }
 
@@ -2718,6 +2765,12 @@ fn profile_screen(model: &Model) -> Widget {
         toggle("large_controls", "Large controls", model.large_controls),
         // iOS-only switch (ADR-0059): Android and the web keep the standard bar.
         toggle("glass_tabs", "Glass tabs (iOS)", model.glass_tabs),
+        // Transition device check (ADR-0076): bars move with their screen, no two screens at once.
+        caption("Transitions"),
+        row(vec![
+            button("Push without tabs", ButtonStyle::Tonal, Msg::OpenNavCheck),
+            button("Push inside tab", ButtonStyle::Tonal, Msg::OpenNavCheckInTab),
+        ]),
         caption(format!("Device: {}", if model.device_info.is_empty() { "unknown" } else { &model.device_info })),
         divider(),
         row(vec![icon_button(Icon::Person, Msg::SelectTab(Tab::Profile)), text("Account")]),
@@ -3210,6 +3263,35 @@ mod test {
         assert_eq!(text(false, "blocked").as_deref(), Some("Allow pop-ups to place calls"));
         assert_eq!(text(false, "cancelled"), None); // the user said no — nothing to explain
         assert_eq!(text(true, "opened"), None);
+    }
+
+    #[test]
+    fn nav_check_pushed_screen_has_no_tabs_and_a_bottom_bar() {
+        let (app, mut model) = app();
+        let mut cx = Cx::<Msg>::default();
+        app.update(Msg::OpenNavCheck, &mut model, &mut cx);
+        let Widget::Scaffold { depth, tabs, route, back, bottom_bar, .. } = app.view(&model) else { panic!("not a scaffold") };
+        assert_eq!(depth, 2);
+        assert!(tabs.is_empty());
+        assert_eq!(route, "Transition check");
+        assert!(back.is_some());
+        assert_eq!(bottom_bar.map(|b| b.len()), Some(1));
+        app.update(Msg::CloseNavCheck, &mut model, &mut cx);
+        let Widget::Scaffold { depth, tabs, .. } = app.view(&model) else { panic!("not a scaffold") };
+        assert_eq!(depth, 1);
+        assert!(!tabs.is_empty());
+    }
+
+    #[test]
+    fn nav_check_in_tab_keeps_tabs() {
+        let (app, mut model) = app();
+        let mut cx = Cx::<Msg>::default();
+        app.update(Msg::SelectTab(Tab::Profile), &mut model, &mut cx);
+        app.update(Msg::OpenNavCheckInTab, &mut model, &mut cx);
+        let Widget::Scaffold { depth, tabs, route, .. } = app.view(&model) else { panic!("not a scaffold") };
+        assert_eq!(depth, 2);
+        assert_eq!(route, "Transition check (tab)");
+        assert!(tabs.iter().any(|t| t.selected && t.label == "Profile"), "Profile stays selected");
     }
 
     #[test]
