@@ -25,7 +25,7 @@ move the app (Model, Msg, `MobilerApp`, `App`) into a plain library crate, here 
    [dependencies]
    crux_core.workspace = true
    serde = { workspace = true, features = ["derive"] }
-   mobiler-core = "0.48"
+   mobiler-core = "0.49"
    ```
 
 2. Add it to the workspace in the root `Cargo.toml`: `members = ["shared", "app-core"]`.

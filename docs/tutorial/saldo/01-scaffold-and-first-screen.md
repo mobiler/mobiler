@@ -44,7 +44,7 @@ them as generated.
 
 > In this repo Saldo is a workspace demo, so `shared/Cargo.toml` points `mobiler-core` at the in-repo
 > crate (`path = "../../../mobiler-core"`); a standalone `mobiler new` app pins the published version
-> instead (`mobiler-core = "0.48"`).
+> instead (`mobiler-core = "0.49"`).
 
 ## 2. The shape of a Mobiler app
 
