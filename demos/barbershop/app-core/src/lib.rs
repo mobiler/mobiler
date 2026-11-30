@@ -61,6 +61,9 @@ pub enum Msg {
     /// or push a screen inside the Profile tab, and come back.
     OpenNavCheck,
     OpenNavCheckInTab,
+    /// From the pushed check screen, one level deeper (depth 3, no WebView on either side): Android's
+    /// fade-through path, which the tab root (it holds a WebView card) can't show.
+    OpenNavCheckDeeper,
     CloseNavCheck,
     SelectCategory(String),
     SelectAudience(Audience),
@@ -348,6 +351,8 @@ pub enum NavCheck {
     Pushed,
     /// Depth 2 inside the Profile tab: the tab bar stays put.
     InTab,
+    /// Depth 3 over `Pushed`, no tabs; back returns to `Pushed`.
+    Deeper,
 }
 
 pub struct Model {
@@ -637,6 +642,7 @@ impl MobilerApp for FadeHouse {
             Msg::SelectTab(t) => model.tab = t,
             Msg::OpenNavCheck => model.nav_check = NavCheck::Pushed,
             Msg::OpenNavCheckInTab => model.nav_check = NavCheck::InTab,
+            Msg::OpenNavCheckDeeper => model.nav_check = NavCheck::Deeper,
             Msg::CloseNavCheck => model.nav_check = NavCheck::Off,
             Msg::SelectCategory(c) => model.category = c,
             Msg::SelectAudience(a) => model.audience = a,
@@ -1573,10 +1579,23 @@ fn nav_check_screen(which: NavCheck, tabs: Vec<mobiler_core::Tab>, appearance: A
             scaffold_back("Transition check (tab)", true, tabs, rows("In-tab"), Msg::CloseNavCheck),
             appearance,
         ),
-        _ => with_bottom_bar(
-            with_appearance(scaffold_back("Transition check", true, vec![], rows("Pushed"), Msg::CloseNavCheck), appearance),
-            vec![button_with("Done", ButtonStyle::Filled, Msg::CloseNavCheck, ButtonOpts::default().wide())],
-        ),
+        NavCheck::Deeper => {
+            let mut w = with_appearance(
+                scaffold_back("Transition check (deeper)", true, vec![], rows("Deeper"), Msg::OpenNavCheck),
+                appearance,
+            );
+            if let Widget::Scaffold { depth, .. } = &mut w {
+                *depth = 3;
+            }
+            w
+        }
+        _ => {
+            let body = column(vec![button("Push deeper", ButtonStyle::Tonal, Msg::OpenNavCheckDeeper), rows("Pushed")]);
+            with_bottom_bar(
+                with_appearance(scaffold_back("Transition check", true, vec![], body, Msg::CloseNavCheck), appearance),
+                vec![button_with("Done", ButtonStyle::Filled, Msg::CloseNavCheck, ButtonOpts::default().wide())],
+            )
+        }
     }
 }
 
@@ -3280,6 +3299,20 @@ mod test {
         let Widget::Scaffold { depth, tabs, .. } = app.view(&model) else { panic!("not a scaffold") };
         assert_eq!(depth, 1);
         assert!(!tabs.is_empty());
+    }
+
+    #[test]
+    fn nav_check_deeper_is_depth_three_and_backs_to_the_pushed_screen() {
+        let (app, mut model) = app();
+        let mut cx = Cx::<Msg>::default();
+        app.update(Msg::OpenNavCheck, &mut model, &mut cx);
+        app.update(Msg::OpenNavCheckDeeper, &mut model, &mut cx);
+        let Widget::Scaffold { depth, tabs, route, .. } = app.view(&model) else { panic!("not a scaffold") };
+        assert_eq!((depth, route.as_str()), (3, "Transition check (deeper)"));
+        assert!(tabs.is_empty());
+        app.update(Msg::OpenNavCheck, &mut model, &mut cx);
+        let Widget::Scaffold { depth, route, .. } = app.view(&model) else { panic!("not a scaffold") };
+        assert_eq!((depth, route.as_str()), (2, "Transition check"));
     }
 
     #[test]
