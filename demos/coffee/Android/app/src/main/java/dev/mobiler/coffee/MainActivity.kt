@@ -70,6 +70,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.focus.focusTarget
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -405,28 +406,28 @@ fun App(core: Core = viewModel()) {
             if (view is Widget.Scaffold) {
                 // Scaffold provides its own bars + scrollable body.
                 Render(view) { action -> core.update(action) }
-            } else {
-                // Cap + center the content column so a phone layout doesn't stretch
-                // edge-to-edge on a tablet (the widthIn is a no-op on a phone).
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        // Keyboard: the column ends above it, so the focused field stays in view.
-                        .imePadding()
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    Column(
+            } else NoStretchOverWebView(view) {
+                    // Cap + center the content column so a phone layout doesn't stretch
+                    // edge-to-edge on a tablet (the widthIn is a no-op on a phone).
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 760.dp)
-                            .align(Alignment.TopCenter)
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            // Keyboard: the column ends above it, so the focused field stays in view.
+                            .imePadding()
+                            .verticalScroll(rememberScrollState()),
                     ) {
-                        Render(view) { action -> core.update(action) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 760.dp)
+                                .align(Alignment.TopCenter)
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Render(view) { action -> core.update(action) }
+                        }
                     }
-                }
             }
         }
         // A pending confirm from the dialog capability (see ConfirmHost in Core.kt).
@@ -2534,9 +2535,22 @@ private fun TabbedUnit(screen: Widget.Scaffold, slot: Int, wide: Boolean, isTarg
     }
 }
 
-/** One screen's scrollable body under the Scaffold's bars (`padding`). */
+/** A WebView drawn into an off-screen layer crashes the renderer (Samsung, Android 13; the API 36 emulator:
+ *  SIGSEGV in GLFunctorDrawable), and Android 12+'s stretch overscroll draws the scrolled content into one.
+ *  So a screen holding a WebView doesn't stretch at its edges: it stops, as before Android 12. */
+@Composable
+private fun NoStretchOverWebView(w: Widget, content: @Composable () -> Unit) {
+    if (holdsWebView(w)) CompositionLocalProvider(LocalOverscrollFactory provides null, content = content) else content()
+}
+
+/** One screen's scrollable body under the Scaffold's bars (`padding`), never stretched over a WebView. */
 @Composable
 private fun ScreenBody(screen: Widget.Scaffold, padding: PaddingValues, send: (Action) -> Unit) {
+    NoStretchOverWebView(screen) { ScreenBodyContent(screen, padding, send) }
+}
+
+@Composable
+private fun ScreenBodyContent(screen: Widget.Scaffold, padding: PaddingValues, send: (Action) -> Unit) {
     // Fill mode (screen.body is a `LazyList { fill: true }`, or its first
     // direct Column child is): the body stops page-scrolling and that list
     // takes the rest of the height, scrolling itself. `bodyFillIndex` — null
