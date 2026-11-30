@@ -92,7 +92,8 @@ your app's types.
   ABI, and an unknown plugin degrades gracefully. See
   [Built-in capabilities](#built-in-capabilities).
 - **Navigation** — a core-owned `Nav` stack drives animated push/pop and the system
-  back button.
+  back button. The whole screen moves, bars included, with each platform's native motion
+  (Android: Material shared axis; iOS: the navigation push, a crossfade under Reduce Motion).
 - **Theme-as-data** — e.g. dark mode is a value in the `Widget` tree; the shell themes
   the whole app from it. Density (Compact/Comfortable/Large) is theme-level too — `Large`
   scales up control sizing and spacing app-wide for busy hands, no per-widget opt-in.

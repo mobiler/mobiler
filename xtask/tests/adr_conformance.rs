@@ -637,8 +637,9 @@ fn adr_0050_every_tab_bar_and_rail_draws_the_badge() {
     let swift = ["demos/barbershop/iOS/Sources/Render.swift", "mobiler/templates/iOS/Sources/Render.swift"];
     for path in swift {
         let text = read(path);
-        let bar = region(&text, "if showBottomTabs && !tabs.isEmpty", "private var navRail", path);
-        let rail = region(&text, "private var navRail", "private var navTransition", path);
+        // Both live in TabbedUnit (ADR-0076): the tab buttons (classic bar and glass capsule), then the rail.
+        let bar = region(&text, "private var tabButtons", "private var navRail", path);
+        let rail = region(&text, "private var navRail", "// ADR-0050: a tab's badge", path);
         for (name, part) in [("bottom bar", bar), ("rail", rail)] {
             assert!(part.contains("tabBadgeMark(") && part.contains("tabSpoken(tab)"), "ADR-0050: {path} {name} doesn't draw the badge");
         }
@@ -2201,4 +2202,98 @@ fn adr_0075_exact_alarms_are_opt_in_and_honest() {
         ios.contains("return NotifReply(true, spec.precision == nil ? \"\" : \"exact\")"),
         "ADR-0075: iOS schedule must reply \"\" without precision and \"exact\" with it"
     );
+}
+
+/// The body of the top-level function that encloses the first `needle`: the nearest unindented `fun ` /
+/// `private fun ` / `internal fun ` declaration before it (a local `fun` inside it is skipped).
+fn enclosing_kotlin_fn<'a>(code: &'a str, needle: &str) -> Option<&'a str> {
+    let at = code.find(needle)?;
+    let start = ["\nfun ", "\nprivate fun ", "\ninternal fun "]
+        .iter()
+        .filter_map(|d| code[..at].rfind(d).map(|i| i + 1))
+        .max()?;
+    let sig_end = start + code[start..].find('(')? + 1;
+    let body = fn_body(&code[start..], &code[start..sig_end])?;
+    // The body must actually contain the needle (a later top-level function would not).
+    body.contains(needle).then_some(body)
+}
+
+/// ADR-0076: in a push/pop the whole screen moves (its bars inside the animated unit), each shell uses its
+/// platform's native motion, and there is one snackbar outside the units.
+#[test]
+fn adr_0076_screens_move_whole_with_native_motion() {
+    let kotlin = [
+        "demos/barbershop/Android/app/src/main/java/dev/mobiler/barbershop/MainActivity.kt",
+        "mobiler/templates/Android/app/src/main/java/__PACKAGE_PATH__/MainActivity.kt",
+    ];
+    let mut motions = Vec::new();
+    for path in kotlin {
+        let text = read(path);
+        let code: String = text.lines().map(kotlin_code).collect::<Vec<_>>().join("\n");
+        let unit = fn_body(&code, "private fun ScreenUnit(").unwrap_or_else(|| panic!("ADR-0076: {path} has no ScreenUnit"));
+        assert!(unit.contains("CenterAlignedTopAppBar("), "ADR-0076: {path} ScreenUnit must draw the top bar");
+        let nav = enclosing_kotlin_fn(&code, "label = \"nav\"").unwrap_or_else(|| panic!("ADR-0076: {path} has no route AnimatedContent"));
+        for bar in ["CenterAlignedTopAppBar(", "NavigationBar(", "NavigationRail("] {
+            assert!(!nav.contains(bar), "ADR-0076: {path} {bar} must not be drawn beside the route AnimatedContent");
+        }
+        let tabbed = fn_body(&code, "private fun TabbedUnit(").unwrap_or_else(|| panic!("ADR-0076: {path} has no TabbedUnit"));
+        for bar in ["NavigationBar(", "NavigationRail("] {
+            assert_eq!(code.matches(bar).count(), tabbed.matches(bar).count(), "ADR-0076: {path} {bar} only inside TabbedUnit");
+            assert!(tabbed.contains(bar), "ADR-0076: {path} TabbedUnit must draw {bar}");
+        }
+        assert_eq!(code.matches("SnackbarHost(").count(), 1, "ADR-0076: {path} must have exactly one SnackbarHost");
+        let transition = fn_body(&code, ".navTransition(").unwrap_or_else(|| panic!("ADR-0076: {path} has no navTransition"));
+        assert!(transition.contains("navMotion("), "ADR-0076: {path} navTransition must take its values from navMotion");
+        // Fade-through: the incoming waits for the outgoing's fade; a WebView slide never touches alpha.
+        assert!(transition.contains("delayMillis = m.inFadeDelayMs"), "ADR-0076: {path} the incoming fade must wait inFadeDelayMs");
+        assert!(transition.contains("tween(m.outFadeMs"), "ADR-0076: {path} the outgoing fade must last outFadeMs");
+        let full = &transition[transition.find("if (m.fullWidth)").unwrap_or_else(|| panic!("ADR-0076: {path} no fullWidth branch"))..];
+        let full = &full[..full.find("\n    }").unwrap_or(full.len())];
+        assert!(!full.contains("fade"), "ADR-0076: {path} the full-width (WebView) slide must not fade");
+        // Any screen with tabs keeps its tab bar or rail, even with no tab (or not one) selected.
+        let key_line = code.lines().find(|l| l.contains("private fun navKey(")).unwrap_or_else(|| panic!("ADR-0076: {path} has no navKey"));
+        assert!(key_line.contains("tabs.isNotEmpty()"), "ADR-0076: {path} every screen with tabs must share the tabbed key");
+        assert!(nav.contains("screen.tabs.isNotEmpty()"), "ADR-0076: {path} every screen with tabs must go to TabbedUnit");
+        assert!(tabbed.contains("ScreenUnit("), "ADR-0076: {path} TabbedUnit must show a screen with no single selected tab");
+        let motion = fn_body(&code, "internal fun navMotion(").unwrap_or_else(|| panic!("ADR-0076: {path} has no navMotion"));
+        motions.push((motion.to_string(), transition.to_string()));
+    }
+    assert_eq!(motions[0].0, motions[1].0, "ADR-0076: navMotion differs between barbershop and the template");
+    assert_eq!(motions[0].1, motions[1].1, "ADR-0076: navTransition differs between barbershop and the template");
+
+    for path in ["demos/barbershop/iOS/Sources/Render.swift", "mobiler/templates/iOS/Sources/Render.swift"] {
+        let code = live_code(&read(path));
+        let unit = fn_body(&code, "private struct ScreenUnit").unwrap_or_else(|| panic!("ADR-0076: {path} has no ScreenUnit"));
+        assert!(unit.contains("Text(title)") && unit.contains("PaletteDivider()"), "ADR-0076: {path} ScreenUnit must draw the header");
+        assert!(fn_body(&code, "private struct TabbedUnit").is_some(), "ADR-0076: {path} has no TabbedUnit");
+        let slots = fn_body(&code, "private struct TabSlots").unwrap_or_else(|| panic!("ADR-0076: {path} has no TabSlots"));
+        assert!(slots.contains("ScreenUnit("), "ADR-0076: {path} a tab slot must render a whole ScreenUnit");
+        for (i, _) in code.match_indices(".transition(navTransition)") {
+            let before = &code[i.saturating_sub(800)..i];
+            let unit_at = before.rfind("ScreenUnit(").max(before.rfind("TabbedUnit("));
+            assert!(
+                unit_at.is_some_and(|u| !before[u..].contains("ScreenBody(")),
+                "ADR-0076: {path} .transition(navTransition) must sit on a ScreenUnit or TabbedUnit"
+            );
+        }
+        assert_eq!(code.matches("SnackbarView(").count(), 1, "ADR-0076: {path} must have exactly one SnackbarView");
+        // A removed screen's transition comes from its last render, so the direction is read when the phase
+        // changes (an iOS 17 Transition over a shared NavDirection), never baked into the view at rest.
+        assert!(code.contains("navDir.update(route: route, depth: depth, reduce: reduceMotion)"), "ADR-0076: {path} the direction must be set per route change and honour Reduce Motion");
+        let push = fn_body(&code, "private struct NavPush: Transition").unwrap_or_else(|| panic!("ADR-0076: {path} has no NavPush Transition"));
+        assert!(push.contains("phase") && push.contains("dir.push") && push.contains("dir.lateral"), "ADR-0076: {path} NavPush must pick its motion from the phase and the shared direction");
+        let transition = fn_body(&code, "private var navTransition").unwrap_or_else(|| panic!("ADR-0076: {path} has no navTransition"));
+        assert!(transition.contains("NavPush("), "ADR-0076: {path} navTransition must be the NavPush transition");
+        assert!(!code.contains("prevDepth"), "ADR-0076: {path} no direction may be baked in from a previous depth");
+        // Any screen with tabs keeps its bar, capsule or rail, even with no tab (or not one) selected.
+        assert!(code.contains("if !tabs.isEmpty {"), "ADR-0076: {path} every screen with tabs must go to TabbedUnit");
+        let tabbed = fn_body(&code, "private struct TabbedUnit").unwrap();
+        assert!(tabbed.contains("let slot: Int?") && tabbed.contains("ScreenUnit("), "ADR-0076: {path} TabbedUnit must show a screen with no single selected tab");
+        // In a tab, the slot's screens slide under the rail, which is opaque and on top.
+        assert!(tabbed.contains("navRail\n") && tabbed.contains(".zIndex(1)"), "ADR-0076: {path} the rail must be drawn over the moving slot");
+        let rail = fn_body(&code, "private var navRail").unwrap_or_else(|| panic!("ADR-0076: {path} has no navRail"));
+        assert!(!rail.contains("surfaceBar, else: .clear"), "ADR-0076: {path} the rail must be opaque");
+        // Only the shown slot places the snackbar: a hidden slot may share its route.
+        assert!(slots.contains("transformPreference(SnackbarSpotKey.self)"), "ADR-0076: {path} a hidden slot must not place the snackbar");
+    }
 }

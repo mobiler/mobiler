@@ -1479,12 +1479,12 @@ private struct ScaffoldView: View {
     let iosGlassTabs: Bool
     let send: (Action) -> Void
 
-    /// with_ios_glass_tabs: how much the floating capsule (with its 6pt gap) covers above the bottom edge,
-    /// measured, since its labels grow with Dynamic Type. 74 until the first layout.
-    @State private var glassBarHeight: CGFloat = 74
-    // Remember the depth of the previous route so a route change knows its
-    // direction (push vs pop). Updated after each route settles.
-    @State private var prevDepth: UInt32 = 0
+    /// The screens' width, for the navigation push's offsets (ADR-0076).
+    @State private var unitWidth: CGFloat = 390
+    // Reduce Motion: every route change crossfades, as UIKit's does.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    // Which way the current route change goes, read by every screen's transition when it starts (NavPush).
+    @State private var navDir = NavDirection()
     // Regular width (iPad / large landscape) swaps the bottom tab-bar for a side rail.
     @Environment(\.horizontalSizeClass) private var hSize
     // The live scheme around the scaffold: the OS's under `.system` (no preferredColorScheme then).
@@ -1510,25 +1510,54 @@ private struct ScaffoldView: View {
         // resolved from the root in Core.swift (a nested scaffold never overrides it).
         let _ = { if isSystem { ActivePalette.current = ActiveTheme.current?.palette.map { resolvedDark ? $0.dark : $0.light } } }()
         let _ = dynamicTypeSize
-        let useRail = hSize == .regular && !tabs.isEmpty
-        Group {
-            if useRail {
-                HStack(spacing: 0) {
-                    navRail
-                    Divider()
-                    mainColumn(showBottomTabs: false)
-                }
+        // ADR-0076: a route change moves the whole screen, its bars included: a ScreenUnit (header, body,
+        // bottom bar, FAB) or a TabbedUnit (the tab bar, glass capsule or rail beside its kept slots). Every
+        // screen with tabs shares TabSlots.key, so a tab switch happens inside TabSlots, at once (ADR-0058).
+        // The deeper screen is drawn on top, so a push covers and a pop uncovers.
+        let _ = navDir.update(route: route, depth: depth, reduce: reduceMotion)
+        let screen = TabScreen(
+            content: content, refreshing: refreshing, onRefresh: onRefresh, route: route, sheet: sheet,
+            bottomBar: bottomBar, title: title, back: back, fab: fab, depth: depth
+        )
+        ZStack {
+            if !tabs.isEmpty {
+                TabbedUnit(
+                    tabs: tabs, slot: tabSlotOf(tabs), useRail: hSize == .regular, iosGlassTabs: iosGlassTabs,
+                    screen: screen, theme: theme, transition: navTransition, send: send
+                )
+                .id(TabSlots.key)
+                .zIndex(Double(depth))
+                .transition(navTransition)
             } else {
-                mainColumn(showBottomTabs: true)
+                ScreenUnit(screen: screen, glass: nil, iosGlassTabs: iosGlassTabs, theme: theme, send: send)
+                    .id(route)
+                    .zIndex(Double(depth))
+                    .transition(navTransition)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { unitWidth = $0 }
         .background(role(pal?.background, else: .clear).ignoresSafeArea())
         .modifier(PaletteText(ink: pal?.onSurface))
         .modifier(CustomBodyFont())
         // Brand color cascades to buttons (.borderedProminent), chips, the .info tone, star,
         // toggles, sliders, text fields — one modifier themes most controls. A palette's primary wins.
         .tint(pal?.primary?.color ?? theme?.brandColor)
-        .animation(.easeInOut(duration: 0.28), value: route)
+        .animation(reduceMotion ? .easeInOut(duration: 0.25) : .easeOut(duration: 0.35), value: route)
+        // cx.snackbar (ADR-0076): one, outside the moving screens, over the bottom of the current screen's
+        // body (which ends above its bottom bar and tabs), lifted above its FAB.
+        .overlayPreferenceValue(SnackbarSpotKey.self) { spots in
+            GeometryReader { proxy in
+                if let spot = spots[route] {
+                    let r = proxy[spot.bounds]
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        SnackbarView(seed: theme?.seed).padding(.bottom, spot.lift)
+                    }
+                    .frame(width: r.width, height: r.height)
+                    .offset(x: r.minX, y: r.minY)
+                }
+            }
+        }
         // Edge-swipe to go back — the iOS idiom for Android's system BackHandler. The
         // gesture only engages past a 90pt drag from the leading edge, so it doesn't
         // interfere with taps (a tap has ~0 translation < the 24pt minimum). It's a
@@ -1542,8 +1571,6 @@ private struct ScaffoldView: View {
                 }
             }
         )
-        // After each route settles, record its depth for the next transition.
-        .task(id: route) { prevDepth = depth }
         // cx.snackbar draws inside a scaffold; count the ones on screen (see SnackbarHost.hosts).
         .onAppear { SnackbarHost.shared.hosts += 1 }
         .onDisappear {
@@ -1586,14 +1613,97 @@ private struct ScaffoldView: View {
         .environment(\.paletteRoles, pal)
     }
 
-    // Top bar + scrollable body, optionally with the phone's bottom tab-bar.
-    private func mainColumn(showBottomTabs: Bool) -> some View {
-        // with_ios_glass_tabs: the tab bar floats over the body as a glass capsule (content scrolls behind
-        // it); the body's end, a bottom bar, the FAB and the snackbar stay clear of it.
-        let floating = iosGlassTabs && showBottomTabs && !tabs.isEmpty
-        let hasBar = !(bottomBar ?? []).isEmpty
-        let clearance: CGFloat = floating && !hasBar ? glassBarHeight : 0
-        return VStack(spacing: 0) {
+    /// ADR-0076, the navigation push: the new screen slides in from the trailing edge on top, opaque, while the
+    /// old one moves a third toward the leading edge under a light dim; a pop is the reverse. A lateral move,
+    /// or any move with Reduce Motion on, crossfades.
+    private var navTransition: AnyTransition {
+        AnyTransition(NavPush(dir: navDir, width: unitWidth))
+    }
+}
+
+/// Which way the current route change goes (ADR-0076). SwiftUI removes a screen with the transition of its last
+/// render, made while nothing moved, so NavPush reads the direction from here when its phase changes instead of
+/// carrying one baked in at rest. It changes only when the route does.
+private final class NavDirection {
+    private(set) var push = true
+    private(set) var lateral = true
+    private var route: String?
+    private var depth: UInt32 = 0
+
+    func update(route: String, depth: UInt32, reduce: Bool) {
+        guard route != self.route else { return }
+        push = depth > self.depth
+        lateral = reduce || depth == self.depth || self.route == nil
+        self.route = route
+        self.depth = depth
+    }
+}
+
+/// The navigation push as an iOS 17 Transition (ADR-0076). The deeper screen (pushed in, or popped out) moves a
+/// full width from the trailing edge; the shallower one moves a third toward the leading edge under the dim. A
+/// lateral move crossfades.
+private struct NavPush: Transition {
+    let dir: NavDirection
+    let width: CGFloat
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        let moving = !phase.isIdentity
+        let lateral = dir.lateral
+        // Push: the screen appearing is the deeper one; pop: the one leaving is.
+        let deeper = dir.push == (phase == .willAppear)
+        return content
+            .modifier(NavShift(
+                x: !moving || lateral ? 0 : (deeper ? width : -width / 3),
+                dim: !moving || lateral || deeper ? 0 : 0.1
+            ))
+            .opacity(moving && lateral ? 0 : 1)
+    }
+}
+
+/// The navigation push's moving parts (ADR-0076): a horizontal shift, and the dim over the screen beneath.
+private struct NavShift: ViewModifier {
+    let x: CGFloat
+    let dim: Double
+    func body(content: Content) -> some View {
+        content
+            .overlay(Color.black.opacity(dim).allowsHitTesting(false).ignoresSafeArea())
+            .offset(x: x)
+    }
+}
+
+/// Where the one snackbar sits (ADR-0076): the bottom of a screen's body, lifted above its FAB. Keyed by route.
+private struct SnackbarSpot {
+    let bounds: Anchor<CGRect>
+    let lift: CGFloat
+}
+
+private struct SnackbarSpotKey: PreferenceKey {
+    static var defaultValue: [String: SnackbarSpot] { [:] }
+    static func reduce(value: inout [String: SnackbarSpot], nextValue: () -> [String: SnackbarSpot]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+/// One screen as a unit (ADR-0076): its header, body, bottom bar and FAB move together in a push/pop, on an
+/// opaque background so the screen on top covers the one beneath. `glass`: the floating capsule's height when
+/// with_ios_glass_tabs draws one under this screen (TabbedUnit), else nil.
+private struct ScreenUnit: View {
+    let screen: TabScreen
+    let glass: CGFloat?
+    let iosGlassTabs: Bool
+    let theme: Theme?
+    let send: (Action) -> Void
+    @Environment(\.paletteRoles) private var paletteRoles
+
+    var body: some View {
+        let _ = paletteRoles // re-render on a light/dark palette flip
+        let title = screen.title
+        let back = screen.back
+        let fab = screen.fab
+        let hasBar = !(screen.bottomBar ?? []).isEmpty
+        // The floating capsule covers the body's end unless a bottom bar sits above it.
+        let clearance: CGFloat = hasBar ? 0 : (glass ?? 0)
+        VStack(spacing: 0) {
             HStack {
                 if let back = back {
                     Button(action: { send(.fired(token: back)) }) {
@@ -1614,28 +1724,10 @@ private struct ScaffoldView: View {
 
             PaletteDivider()
 
-            // The body is keyed by `route`, so a push/pop swaps the whole screen
-            // (with a slide+fade; lateral move crossfades); a same-route update
-            // just re-renders in place. The iOS twin of Android's AnimatedContent.
-            // A screen with tabs renders in TabSlots instead, keyed once for every tab, so a tab
-            // switch happens inside it (ADR-0058).
-            Group {
-                if let slot = tabSlotOf(tabs) {
-                    TabSlots(
-                        screen: TabScreen(content: content, refreshing: refreshing, onRefresh: onRefresh, route: route, sheet: sheet, bottomBar: bottomBar),
-                        slot: slot, tabCount: tabs.count, transition: navTransition, send: send
-                    )
-                    .id(TabSlots.key)
-                } else {
-                    ScreenBody(content: content, refreshing: refreshing, onRefresh: onRefresh, send: send)
-                        .id(route)
-                }
-            }
-            .transition(navTransition)
+            ScreenBody(content: screen.content, refreshing: screen.refreshing, onRefresh: screen.onRefresh, send: send)
             // The floating capsule covers the body's bottom: its scroll content ends clear of it.
             .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: clearance) }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // Floating action button — the raised primary action, over the body bottom-trailing.
             .overlay(alignment: .bottomTrailing) {
                 if let fab = fab {
                     Button(action: { send(.fired(token: fab.onPress)) }) {
@@ -1657,15 +1749,12 @@ private struct ScaffoldView: View {
                     .padding(.bottom, clearance)
                 }
             }
-            // cx.snackbar — bottom-centre over the body (which ends above the tab bar), lifted above the FAB.
-            .overlay(alignment: .bottom) {
-                SnackbarView(seed: theme?.seed)
-                    .padding(.bottom, (fab != nil ? 56 + 18 + 12 : 12) + clearance)
+            // The one snackbar (drawn by ScaffoldView) sits over this body's bottom when this screen is current.
+            .anchorPreference(key: SnackbarSpotKey.self, value: .bounds) {
+                [screen.route: SnackbarSpot(bounds: $0, lift: (fab != nil ? 56 + 18 + 12 : 12) + clearance)]
             }
 
-            // with_bottom_bar: pinned above the tabs; the body (with the FAB and snackbar overlays)
-            // ends above it, and the keyboard safe area lifts it with the keyboard.
-            if let bar = bottomBar, !bar.isEmpty {
+            if let bar = screen.bottomBar, !bar.isEmpty {
                 PaletteDivider()
                 HStack(spacing: 12) {
                     ForEach(keyedChildren(bar)) { item in
@@ -1678,31 +1767,79 @@ private struct ScaffoldView: View {
                 .background(role(pal?.surfaceBar, else: Color(.systemBackground)).ignoresSafeArea(edges: .bottom))
                 // The glass capsule floats below the bar, over this space, which takes the bar's fill so the bar
                 // reads as one surface down to the capsule.
-                if floating {
+                if let glass = glass {
                     role(pal?.surfaceBar, else: Color(.systemBackground))
-                        .frame(height: glassBarHeight)
+                        .frame(height: glass)
                         .ignoresSafeArea(edges: .bottom)
                 }
             }
 
-            if showBottomTabs && !tabs.isEmpty && !floating {
-                PaletteDivider()
-                tabButtons
-                .padding(.vertical, 10)
-                .background(role(pal?.surfaceBar, else: .clear).ignoresSafeArea(edges: .bottom))
-            }
         }
-        .overlay(alignment: .bottom) {
-            if floating {
-                tabButtons
+        .background(role(pal?.background, else: Color(.systemBackground)).ignoresSafeArea())
+    }
+}
+
+/// A screen with tabs as a unit (ADR-0076): the tab bar, glass capsule or rail beside its kept slots
+/// (ADR-0058). It moves whole when the other side of a push/pop has no tabs, and stays put for a push inside
+/// a tab, which happens in the slot. With no tab (or not one) selected there are no kept slots: the screen is
+/// shown beside the tabs on its own.
+private struct TabbedUnit: View {
+    let tabs: [SharedTypes.Tab]
+    let slot: Int?
+    let useRail: Bool
+    let iosGlassTabs: Bool
+    let screen: TabScreen
+    let theme: Theme?
+    let transition: AnyTransition
+    let send: (Action) -> Void
+    /// with_ios_glass_tabs: how much the floating capsule (with its 6pt gap) covers above the bottom edge,
+    /// measured, since its labels grow with Dynamic Type. 74 until the first layout.
+    @State private var glassBarHeight: CGFloat = 74
+    @Environment(\.paletteRoles) private var paletteRoles
+
+    var body: some View {
+        let _ = paletteRoles // re-render on a light/dark palette flip
+        // with_ios_glass_tabs: the tab bar floats over the slots as a glass capsule (content scrolls behind it).
+        let floating = iosGlassTabs && !useRail
+        HStack(spacing: 0) {
+            if useRail {
+                // Opaque and on top: a push inside the tab slides the slot's screens under the rail.
+                HStack(spacing: 0) {
+                    navRail
+                    Divider()
+                }
+                .zIndex(1)
+            }
+            VStack(spacing: 0) {
+                if let slot = slot {
+                    TabSlots(
+                        screen: screen, slot: slot, tabCount: tabs.count, transition: transition,
+                        glass: floating ? glassBarHeight : nil, iosGlassTabs: iosGlassTabs, theme: theme, send: send
+                    )
+                } else {
+                    ScreenUnit(screen: screen, glass: floating ? glassBarHeight : nil, iosGlassTabs: iosGlassTabs, theme: theme, send: send)
+                        .id(screen.route)
+                }
+                if !useRail && !floating {
+                    PaletteDivider()
+                    tabButtons
                     .padding(.vertical, 10)
-                    .padding(.horizontal, 18)
-                    .glassPill(AnyShape(Capsule()), tint: nil)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 6)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { glassBarHeight = $0 }
+                    .background(role(pal?.surfaceBar, else: .clear).ignoresSafeArea(edges: .bottom))
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if floating {
+                    tabButtons
+                        .padding(.vertical, 10)
+                        .padding(.horizontal, 18)
+                        .glassPill(AnyShape(Capsule()), tint: nil)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 6)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { glassBarHeight = $0 }
+                }
             }
         }
+        .background(role(pal?.background, else: Color(.systemBackground)).ignoresSafeArea())
     }
 
     // The row of tab buttons (badges included), shared by the classic bar and the glass capsule.
@@ -1762,16 +1899,7 @@ private struct ScaffoldView: View {
         .padding(.vertical, 12)
         .padding(.horizontal, 8)
         .frame(width: 220)
-        .background(role(pal?.surfaceBar, else: .clear))
-    }
-
-    private var navTransition: AnyTransition {
-        if depth == prevDepth { return .opacity }          // lateral move → crossfade
-        let forward = depth > prevDepth                     // push vs pop
-        return .asymmetric(
-            insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
-            removal: .move(edge: forward ? .leading : .trailing).combined(with: .opacity)
-        )
+        .background(role(pal?.surfaceBar, else: Color(.systemBackground)).ignoresSafeArea())
     }
 
     // ADR-0050: a tab's badge — palette error_fill / on_error_fill, else red on white. The mark is hidden from
@@ -1862,6 +1990,10 @@ private struct TabScreen {
     let route: String
     let sheet: SharedTypes.Sheet?
     let bottomBar: [SharedTypes.Widget]?
+    let title: String
+    let back: String?
+    let fab: SharedTypes.Fab?
+    let depth: UInt32
 }
 
 /// Whether a kept slot may send: read when an action is sent, so a closure a hidden slot captured
@@ -1916,6 +2048,10 @@ private struct TabSlots: View {
     let slot: Int
     let tabCount: Int
     let transition: AnyTransition
+    /// The glass capsule's height when one floats under the slots (TabbedUnit), else nil.
+    let glass: CGFloat?
+    let iosGlassTabs: Bool
+    let theme: Theme?
     let send: (Action) -> Void
     @State private var cache = SlotCache()
 
@@ -1925,13 +2061,14 @@ private struct TabSlots: View {
             ForEach(kept, id: \.epoch) { k in
                 let shown = k.index == slot
                 let gate = k.gate
-                // A push/pop inside the tab slides as before: the route keys this slot's content.
+                // A push/pop inside the tab moves the slot's whole screen (ADR-0076); the tab bar stays put.
                 ZStack {
-                    ScreenBody(
-                        content: k.screen.content, refreshing: k.screen.refreshing, onRefresh: k.screen.onRefresh,
+                    ScreenUnit(
+                        screen: k.screen, glass: glass, iosGlassTabs: iosGlassTabs, theme: theme,
                         send: { a in if gate.active { send(a) } }
                     )
                     .id(k.screen.route)
+                    .zIndex(Double(k.screen.depth))
                     .transition(transition)
                 }
                 .opacity(shown ? 1 : 0)
@@ -1939,6 +2076,8 @@ private struct TabSlots: View {
                 // A hardware keyboard or Full Keyboard Access moves focus without a touch.
                 .disabled(!shown)
                 .accessibilityHidden(!shown)
+                // Only the shown slot places the snackbar: a hidden one may share its route (same title).
+                .transformPreference(SnackbarSpotKey.self) { if !shown { $0 = [:] } }
             }
         }
         // A tab switch shows the other slot at once: no fade, no slide.

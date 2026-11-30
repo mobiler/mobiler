@@ -23,6 +23,9 @@ import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.layout.Layout
@@ -67,6 +70,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.focus.focusTarget
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -402,28 +406,28 @@ fun App(core: Core = viewModel()) {
             if (view is Widget.Scaffold) {
                 // Scaffold provides its own bars + scrollable body.
                 Render(view) { action -> core.update(action) }
-            } else {
-                // Cap + center the content column so a phone layout doesn't stretch
-                // edge-to-edge on a tablet (the widthIn is a no-op on a phone).
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        // Keyboard: the column ends above it, so the focused field stays in view.
-                        .imePadding()
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    Column(
+            } else NoStretchOverWebView(view) {
+                    // Cap + center the content column so a phone layout doesn't stretch
+                    // edge-to-edge on a tablet (the widthIn is a no-op on a phone).
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 760.dp)
-                            .align(Alignment.TopCenter)
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            // Keyboard: the column ends above it, so the focused field stays in view.
+                            .imePadding()
+                            .verticalScroll(rememberScrollState()),
                     ) {
-                        Render(view) { action -> core.update(action) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 760.dp)
+                                .align(Alignment.TopCenter)
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Render(view) { action -> core.update(action) }
+                        }
                     }
-                }
             }
         }
         // A pending confirm from the dialog capability (see ConfirmHost in Core.kt).
@@ -1604,148 +1608,41 @@ fun Render(widget: Widget, send: (Action) -> Unit) {
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(sheet.title, style = activeTheme?.typeScale?.headline?.let { scaled(it, MaterialTheme.typography.titleLarge, true) } ?: MaterialTheme.typography.titleLarge)
-                            CompositionLocalProvider(LocalSwipeCover provides BottomSheetDefaults.ContainerColor) { Render(sheet.child, send) }
+                            NoStretchOverWebView(sheet.child) {
+                                CompositionLocalProvider(LocalSwipeCover provides BottomSheetDefaults.ContainerColor) { Render(sheet.child, send) }
+                            }
                         }
                     }
                 }
             }
+            // cx.snackbar needs a composed host to time out; count this scaffold while it's on screen.
+            DisposableEffect(Unit) {
+                SnackbarBus.hosts++
+                onDispose {
+                    SnackbarBus.hosts--
+                    // The last host went: nothing would time the snackbar out any more. Its call
+                    // answers "timeout" (a dismiss, unlike a replace).
+                    if (SnackbarBus.hosts == 0) SnackbarBus.state.currentSnackbarData?.dismiss()
+                }
+            }
             BoxWithConstraints {
-                // On a wide screen (tablet / landscape) the bottom tab-bar becomes a
-                // side navigation rail; a phone keeps its bottom tabs.
-                val wide = maxWidth >= 600.dp && widget.tabs.isNotEmpty()
-                Row(modifier = Modifier.fillMaxSize()) {
-                    if (wide) {
-                        NavigationRail(containerColor = LocalPalette.current?.surfaceBar?.color() ?: NavigationRailDefaults.ContainerColor) {
-                            widget.tabs.forEach { t ->
-                                NavigationRailItem(
-                                    selected = t.selected,
-                                    onClick = { send(Action.Fired(t.onSelect)) },
-                                    label = { TabLabel(t) },
-                                    icon = { TabIcon(t) },
-                                    colors = LocalPalette.current?.primaryText?.color()?.let { NavigationRailItemDefaults.colors(selectedTextColor = it) } ?: NavigationRailItemDefaults.colors(),
-                                )
-                            }
-                        }
-                    }
-                    // cx.snackbar needs a composed host to time out; count this one while it's on screen.
-                    DisposableEffect(Unit) {
-                        SnackbarBus.hosts++
-                        onDispose {
-                            SnackbarBus.hosts--
-                            // The last host went: nothing would time the snackbar out any more. Its call
-                            // answers "timeout" (a dismiss, unlike a replace).
-                            if (SnackbarBus.hosts == 0) SnackbarBus.state.currentSnackbarData?.dismiss()
-                        }
-                    }
-                    Scaffold(
-                        modifier = Modifier.fillMaxSize(),
-                        // cx.snackbar — M3 stacks it above the bottom bar and the FAB.
-                        snackbarHost = { SnackbarHost(SnackbarBus.state) },
-                        topBar = {
-                            CenterAlignedTopAppBar(
-                                // The type scale's `title` spec, else the app bar's own style.
-                                title = { activeTheme?.typeScale?.title?.let { Text(widget.title, style = scaled(it, MaterialTheme.typography.titleLarge, true)) } ?: Text(widget.title) },
-                                navigationIcon = {
-                                    if (back != null) {
-                                        IconButton(onClick = { send(Action.Fired(back)) }) {
-                                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = ActiveLabels.current?.back?.takeIf { it.isNotEmpty() } ?: "Back",
-                                                tint = LocalPalette.current?.primaryText?.color() ?: LocalContentColor.current)
-                                        }
-                                    }
-                                },
-                                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = LocalPalette.current?.surfaceBar?.color() ?: MaterialTheme.colorScheme.surface),
-                            )
-                        },
-                        bottomBar = {
-                          Column {
-                            val pinned = widget.bottomBar.orEmpty()
-                            val bottomTabs = !wide && widget.tabs.isNotEmpty()
-                            // The tabs' measured height, system bar inset included (like the keyboard's); until
-                            // measured, M3's 80dp bar plus that inset, so a first frame with the keyboard up is right.
-                            val density = LocalDensity.current
-                            val navInset = WindowInsets.navigationBars.getBottom(density)
-                            var tabsHeight by remember { mutableIntStateOf(with(density) { 80.dp.roundToPx() } + navInset) }
-                            if (pinned.isNotEmpty()) {
-                                // with_bottom_bar: the screen's main actions above the tabs. M3 lifts the FAB and
-                                // snackbar above this slot. Without tabs below it, it clears the system bar and
-                                // rises with the keyboard. Above tabs, it rides on the keyboard once the keyboard
-                                // is taller than the tabs (which stay behind it): the extra padding is the
-                                // keyboard's height minus the tabs', computed at layout, so the bar moves with the
-                                // keyboard frame by frame and nothing appears or disappears.
-                                val barInsets = if (bottomTabs) {
-                                    Modifier.windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets(bottom = tabsHeight)))
-                                } else {
-                                    Modifier.navigationBarsPadding().imePadding()
-                                }
-                                Surface(color = LocalPalette.current?.surfaceBar?.color() ?: MaterialTheme.colorScheme.surfaceContainer) {
-                                    Column(barInsets) {
-                                        HorizontalDivider(color = LocalPalette.current?.outlineVariant?.color() ?: MaterialTheme.colorScheme.outlineVariant)
-                                        Row(
-                                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            KeyedChildren(pinned) { _, child -> Box(Modifier.weight(1f)) { Render(child, send) } }
-                                        }
-                                    }
-                                }
-                            }
-                            if (bottomTabs) {
-                                NavigationBar(Modifier.onSizeChanged { tabsHeight = it.height }) {
-                                    widget.tabs.forEach { t ->
-                                        NavigationBarItem(
-                                            selected = t.selected,
-                                            onClick = { send(Action.Fired(t.onSelect)) },
-                                            label = { TabLabel(t) },
-                                            icon = { TabIcon(t) },
-                                            // M3 colours the selected label with `secondary` (the brand accent); a palette uses primary_text.
-                                            colors = LocalPalette.current?.primaryText?.color()?.let { NavigationBarItemDefaults.colors(selectedTextColor = it) } ?: NavigationBarItemDefaults.colors(),
-                                        )
-                                    }
-                                }
-                            }
-                          }
-                        },
-                        floatingActionButton = {
-                            widget.fab?.let { fab ->
-                                val label = fab.label
-                                if (label != null) {
-                                    // Extended FAB (with_extended_fab): icon + label; the label is the spoken name.
-                                    ExtendedFloatingActionButton(
-                                        onClick = { send(Action.Fired(fab.onPress)) },
-                                        // M3 clears its label's semantics (inside the expand animation), which left the
-                                        // button unnamed for TalkBack; name it by the label.
-                                        // Capped like web/iOS so a very long label ellipsizes on screen instead of
-                                        // pushing the FAB's leading edge off it.
-                                        modifier = Modifier
-                                            .semantics { contentDescription = label }
-                                            .widthIn(max = LocalConfiguration.current.screenWidthDp.dp - 32.dp),
-                                        icon = { Icon(iconFor(fab.icon), contentDescription = null) },
-                                        text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                        shape = shapeOf { it.fab } ?: FloatingActionButtonDefaults.extendedFabShape,
-                                    )
-                                } else {
-                                    FloatingActionButton(onClick = { send(Action.Fired(fab.onPress)) }, shape = shapeOf { it.fab } ?: FloatingActionButtonDefaults.shape) {
-                                        Icon(iconFor(fab.icon), contentDescription = null)
-                                    }
-                                }
-                            }
-                        },
-                    ) { padding ->
-                        // Animate the body when the route changes: slide for push/pop (direction from depth), a
-                        // crossfade for a lateral move at the same depth. Every screen with tabs shares one content
-                        // key, so a tab switch happens inside TabSlots, which keeps each visited tab composed
-                        // (ADR-0057). Same route = a data update → no transition (contentKey).
-                        AnimatedContent(
-                            targetState = widget,
-                            contentKey = { if (tabSlotOf(it) != null) TABS_KEY else it.route },
-                            transitionSpec = { navTransition() },
-                            label = "nav",
-                        ) { screen ->
-                            val slot = tabSlotOf(screen)
-                            if (slot != null) TabSlots(screen, slot, padding, send) else ScreenBody(screen, padding, send)
-                        }
-                    }
+                // On a wide screen (tablet / landscape) the bottom tab-bar becomes a side navigation rail; a
+                // phone keeps its bottom tabs. Both belong to the tabbed screen (TabbedUnit, ADR-0076).
+                val wide = maxWidth >= 600.dp
+                val density = LocalDensity.current
+                // ADR-0076: a route change moves the whole screen, its bars included: a ScreenUnit (top bar,
+                // body, pinned bar, FAB) or a TabbedUnit (the tab bar or rail beside its kept slots). Every
+                // screen with tabs shares one content key, so a tab switch happens inside TabSlots, at once
+                // (ADR-0057). Same route = a data update → no transition (contentKey).
+                AnimatedContent(
+                    targetState = widget,
+                    contentKey = { navKey(it) },
+                    transitionSpec = { navTransition(density) },
+                    label = "nav",
+                ) { screen ->
+                    // Only the screen being navigated to composes the one snackbar host.
+                    val isTarget = navKey(screen) == navKey(widget)
+                    if (screen.tabs.isNotEmpty()) TabbedUnit(screen, tabSlotOf(screen), wide, isTarget, send) else ScreenUnit(screen, tabsBelow = false, showSnackbar = isTarget, send)
                 }
             }
         }
@@ -2463,34 +2360,211 @@ private fun renderPdfPages(context: android.content.Context, url: String): List<
     return pages
 }
 
-/** The body's route transition: a slide for push/pop (direction from depth), a crossfade for a lateral
- *  move at the same depth. */
-private fun AnimatedContentTransitionScope<Widget.Scaffold>.navTransition(): ContentTransform {
-    val dur = 280
-    // A fade draws the screen into an off-screen layer, and a WebView drawn into one
-    // crashes Android's renderer on some devices (Samsung, Android 13). A move to or
-    // from a screen holding a WebView slides without fading. A tab switch never comes here:
-    // it happens inside TabSlots, at once.
-    val fades = !holdsWebView(initialState) && !holdsWebView(targetState)
-    val enterFade = if (fades) fadeIn(tween(dur)) else EnterTransition.None
-    val exitFade = if (fades) fadeOut(tween(dur)) else ExitTransition.None
-    // Unfaded, the outgoing screen slides all the way out, so the two never overlap.
-    val behind = if (fades) 3 else 1
-    return when {
-        targetState.depth > initialState.depth ->
-            (slideInHorizontally(tween(dur)) { it } + enterFade) togetherWith
-                (slideOutHorizontally(tween(dur)) { -it / behind } + exitFade)
-        targetState.depth < initialState.depth ->
-            (slideInHorizontally(tween(dur)) { -it / behind } + enterFade) togetherWith
-                (slideOutHorizontally(tween(dur)) { it } + exitFade)
-        else ->
-            enterFade togetherWith exitFade
+/** A push, a pop, or a lateral move (same depth, new route). */
+internal enum class NavMove { PUSH, POP, LATERAL }
+
+/** The values of one route transition (ADR-0076): Material shared axis X, as a pure function so it is tested. */
+internal data class NavMotion(
+    val move: NavMove,
+    /** The outgoing fades out first, then the incoming fades in: the two are never visible together. */
+    val fadeThrough: Boolean,
+    /** Both screens slide a full width with no alpha (a WebView screen: an off-screen layer crashes it). */
+    val fullWidth: Boolean,
+    val durationMs: Int,
+    /** How far both screens shift along the axis in a fade-through. */
+    val shiftDp: Int,
+    val outFadeMs: Int,
+    val inFadeDelayMs: Int,
+)
+
+/** Material shared axis X: 300 ms, a 30dp shift, the outgoing gone by 35% before the incoming starts. A screen
+ *  holding a WebView on either side is never faded (Samsung, Android 13: a WebView drawn into an off-screen
+ *  layer crashes the renderer): it slides a full width, and a lateral move is instant. */
+internal fun navMotion(fromDepth: UInt, toDepth: UInt, webView: Boolean): NavMotion {
+    val move = when {
+        toDepth > fromDepth -> NavMove.PUSH
+        toDepth < fromDepth -> NavMove.POP
+        else -> NavMove.LATERAL
+    }
+    return if (webView) {
+        NavMotion(move, fadeThrough = false, fullWidth = move != NavMove.LATERAL, durationMs = 300, shiftDp = 0, outFadeMs = 0, inFadeDelayMs = 0)
+    } else {
+        NavMotion(move, fadeThrough = true, fullWidth = false, durationMs = 300, shiftDp = if (move == NavMove.LATERAL) 0 else 30, outFadeMs = 105, inFadeDelayMs = 105)
     }
 }
 
-/** One screen's scrollable body under the Scaffold's bars (`padding`). */
+/** The content key of a route transition: every screen with tabs shares one, so a tab switch happens in TabSlots
+ *  and the tab bar stays put, even on a screen with no tab (or not one) selected. */
+private fun navKey(s: Widget.Scaffold): String = if (s.tabs.isNotEmpty()) TABS_KEY else s.route
+
+/** A route transition built from [navMotion]. A tab switch never comes here: it happens inside TabSlots, at once. */
+private fun AnimatedContentTransitionScope<Widget.Scaffold>.navTransition(density: androidx.compose.ui.unit.Density): ContentTransform {
+    val m = navMotion(initialState.depth, targetState.depth, holdsWebView(initialState) || holdsWebView(targetState))
+    if (!m.fadeThrough && !m.fullWidth) return EnterTransition.None togetherWith ExitTransition.None
+    // Push: the incoming comes from the end; pop: from the start.
+    val sign = if (m.move == NavMove.POP) -1 else 1
+    val slide = tween<IntOffset>(m.durationMs, easing = FastOutSlowInEasing)
+    if (m.fullWidth) {
+        // Unfaded, the outgoing screen slides all the way out, so the two never overlap.
+        return slideInHorizontally(slide) { sign * it } togetherWith slideOutHorizontally(slide) { -sign * it }
+    }
+    val shift = with(density) { m.shiftDp.dp.roundToPx() }
+    val fadeIn = fadeIn(tween(m.durationMs - m.inFadeDelayMs, delayMillis = m.inFadeDelayMs, easing = LinearOutSlowInEasing))
+    val fadeOut = fadeOut(tween(m.outFadeMs, easing = FastOutLinearInEasing))
+    val enter = if (shift == 0) fadeIn else slideInHorizontally(slide) { sign * shift } + fadeIn
+    val exit = if (shift == 0) fadeOut else slideOutHorizontally(slide) { -sign * shift } + fadeOut
+    return enter togetherWith exit
+}
+
+/** One screen as a unit (ADR-0076): its top bar, body, pinned bottom bar and FAB move together in a push/pop.
+ *  `tabsBelow`: [TabbedUnit] draws tabs under it and consumes their height, so the pinned bar only rises with
+ *  the keyboard. `showSnackbar`: the one snackbar host is composed only in the screen being navigated to. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ScreenUnit(screen: Widget.Scaffold, tabsBelow: Boolean, showSnackbar: Boolean, send: (Action) -> Unit) {
+    val widget = screen
+    val back = screen.back
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        // cx.snackbar — M3 stacks it above the bottom bar and the FAB.
+        snackbarHost = { if (showSnackbar) SnackbarHost(SnackbarBus.state) },
+        topBar = {
+            CenterAlignedTopAppBar(
+                // The type scale's `title` spec, else the app bar's own style.
+                title = { activeTheme?.typeScale?.title?.let { Text(widget.title, style = scaled(it, MaterialTheme.typography.titleLarge, true)) } ?: Text(widget.title) },
+                navigationIcon = {
+                    if (back != null) {
+                        IconButton(onClick = { send(Action.Fired(back)) }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = ActiveLabels.current?.back?.takeIf { it.isNotEmpty() } ?: "Back",
+                                tint = LocalPalette.current?.primaryText?.color() ?: LocalContentColor.current)
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = LocalPalette.current?.surfaceBar?.color() ?: MaterialTheme.colorScheme.surface),
+            )
+        },
+        bottomBar = {
+            val pinned = widget.bottomBar.orEmpty()
+            if (pinned.isNotEmpty()) {
+                // with_bottom_bar: the screen's main actions above the tabs. M3 lifts the FAB and snackbar above
+                // this slot. Without tabs below it, it clears the system bar and rises with the keyboard. Above
+                // tabs (whose height TabbedUnit consumed), it rides on the keyboard once the keyboard is taller
+                // than the tabs, so the bar moves with the keyboard frame by frame.
+                val barInsets = if (tabsBelow) Modifier.imePadding() else Modifier.navigationBarsPadding().imePadding()
+                Surface(color = LocalPalette.current?.surfaceBar?.color() ?: MaterialTheme.colorScheme.surfaceContainer) {
+                    Column(barInsets) {
+                        HorizontalDivider(color = LocalPalette.current?.outlineVariant?.color() ?: MaterialTheme.colorScheme.outlineVariant)
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            KeyedChildren(pinned) { _, child -> Box(Modifier.weight(1f)) { Render(child, send) } }
+                        }
+                    }
+                }
+            }
+        },
+        floatingActionButton = {
+            widget.fab?.let { fab ->
+                val label = fab.label
+                if (label != null) {
+                    // Extended FAB (with_extended_fab): icon + label; the label is the spoken name.
+                    ExtendedFloatingActionButton(
+                        onClick = { send(Action.Fired(fab.onPress)) },
+                        // M3 clears its label's semantics (inside the expand animation), which left the
+                        // button unnamed for TalkBack; name it by the label.
+                        // Capped like web/iOS so a very long label ellipsizes on screen instead of
+                        // pushing the FAB's leading edge off it.
+                        modifier = Modifier
+                            .semantics { contentDescription = label }
+                            .widthIn(max = LocalConfiguration.current.screenWidthDp.dp - 32.dp),
+                        icon = { Icon(iconFor(fab.icon), contentDescription = null) },
+                        text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        shape = shapeOf { it.fab } ?: FloatingActionButtonDefaults.extendedFabShape,
+                    )
+                } else {
+                    FloatingActionButton(onClick = { send(Action.Fired(fab.onPress)) }, shape = shapeOf { it.fab } ?: FloatingActionButtonDefaults.shape) {
+                        Icon(iconFor(fab.icon), contentDescription = null)
+                    }
+                }
+            }
+        },
+    ) { padding -> ScreenBody(screen, padding, send) }
+}
+
+/** A screen with tabs as a unit (ADR-0076): the tab bar (phone) or navigation rail (wide) beside its kept slots
+ *  (ADR-0057). It moves whole when the other side of a push/pop has no tabs, and stays put for a push inside a
+ *  tab, which happens in the slot. With no tab (or not one) selected there are no kept slots: the screen is
+ *  shown beside the tabs on its own. */
+@Composable
+private fun TabbedUnit(screen: Widget.Scaffold, slot: Int?, wide: Boolean, isTarget: Boolean, send: (Action) -> Unit) {
+    val widget = screen
+    // The tabs' measured height, system bar inset included (like the keyboard's); until measured, M3's 80dp bar
+    // plus that inset, so a first frame with the keyboard up is right.
+    val density = LocalDensity.current
+    val navInset = WindowInsets.navigationBars.getBottom(density)
+    var tabsHeight by remember { mutableIntStateOf(with(density) { 80.dp.roundToPx() } + navInset) }
+    Row(modifier = Modifier.fillMaxSize()) {
+        if (wide) {
+            NavigationRail(containerColor = LocalPalette.current?.surfaceBar?.color() ?: NavigationRailDefaults.ContainerColor) {
+                widget.tabs.forEach { t ->
+                    NavigationRailItem(
+                        selected = t.selected,
+                        onClick = { send(Action.Fired(t.onSelect)) },
+                        label = { TabLabel(t) },
+                        icon = { TabIcon(t) },
+                        colors = LocalPalette.current?.primaryText?.color()?.let { NavigationRailItemDefaults.colors(selectedTextColor = it) } ?: NavigationRailItemDefaults.colors(),
+                    )
+                }
+            }
+        }
+        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            // The slots end above the tabs: their insets (system bar, keyboard) count the tabs as consumed.
+            val tabsInset = if (wide) Modifier else Modifier.consumeWindowInsets(PaddingValues(bottom = with(density) { tabsHeight.toDp() }))
+            Box(modifier = Modifier.weight(1f).fillMaxWidth().then(tabsInset)) {
+                if (slot != null) {
+                    TabSlots(screen, slot, tabsBelow = !wide, isTarget = isTarget, send = send)
+                } else {
+                    key(screen.route) { ScreenUnit(screen, tabsBelow = !wide, showSnackbar = isTarget, send) }
+                }
+            }
+            if (!wide) {
+                NavigationBar(Modifier.onSizeChanged { tabsHeight = it.height }) {
+                    widget.tabs.forEach { t ->
+                        NavigationBarItem(
+                            selected = t.selected,
+                            onClick = { send(Action.Fired(t.onSelect)) },
+                            label = { TabLabel(t) },
+                            icon = { TabIcon(t) },
+                            // M3 colours the selected label with `secondary` (the brand accent); a palette uses primary_text.
+                            colors = LocalPalette.current?.primaryText?.color()?.let { NavigationBarItemDefaults.colors(selectedTextColor = it) } ?: NavigationBarItemDefaults.colors(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A WebView drawn into an off-screen layer crashes the renderer (Samsung, Android 13; the API 36 emulator:
+ *  SIGSEGV in GLFunctorDrawable), and Android 12+'s stretch overscroll draws the scrolled content into one.
+ *  So a screen holding a WebView doesn't stretch at its edges: it stops, as before Android 12. */
+@Composable
+private fun NoStretchOverWebView(w: Widget, content: @Composable () -> Unit) {
+    // One call site, so a WebView appearing or going doesn't rebuild the screen under it.
+    val webView = remember(w) { holdsWebView(w) }
+    CompositionLocalProvider(LocalOverscrollFactory provides if (webView) null else LocalOverscrollFactory.current, content = content)
+}
+
+/** One screen's scrollable body under the Scaffold's bars (`padding`), never stretched over a WebView. */
 @Composable
 private fun ScreenBody(screen: Widget.Scaffold, padding: PaddingValues, send: (Action) -> Unit) {
+    NoStretchOverWebView(screen) { ScreenBodyContent(screen, padding, send) }
+}
+
+@Composable
+private fun ScreenBodyContent(screen: Widget.Scaffold, padding: PaddingValues, send: (Action) -> Unit) {
     // Fill mode (screen.body is a `LazyList { fill: true }`, or its first
     // direct Column child is): the body stops page-scrolling and that list
     // takes the rest of the height, scrolling itself. `bodyFillIndex` — null
@@ -2582,7 +2656,7 @@ private class Slot(var screen: Widget.Scaffold, val epoch: Int)
  *  time, sends nothing and holds no focus, and it is shown again only with the screen the core just sent.
  *  A screen holding a live native view (video, map, web view, PDF) is let go once hidden, as before. */
 @Composable
-private fun TabSlots(screen: Widget.Scaffold, slot: Int, padding: PaddingValues, send: (Action) -> Unit) {
+private fun TabSlots(screen: Widget.Scaffold, slot: Int, tabsBelow: Boolean, isTarget: Boolean, send: (Action) -> Unit) {
     // A cache rebuilt from `screen` on every composition: keep each step below idempotent for a given
     // (screen, slot), since a composition can be abandoned and run again.
     val slots = remember { mutableMapOf<Int, Slot>() }
@@ -2600,6 +2674,7 @@ private fun TabSlots(screen: Widget.Scaffold, slot: Int, padding: PaddingValues,
     // A switch drops focus, so the keyboard closes and no hidden field keeps it.
     val focus = LocalFocusManager.current
     LaunchedEffect(slot) { focus.clearFocus(force = true) }
+    val density = LocalDensity.current
     val order = slots.keys.sorted()
     val shown = order.indexOf(slot)
     Layout(
@@ -2614,9 +2689,9 @@ private fun TabSlots(screen: Widget.Scaffold, slot: Int, padding: PaddingValues,
                         AnimatedContent(
                             targetState = kept.screen,
                             contentKey = { it.route },
-                            transitionSpec = { navTransition() },
+                            transitionSpec = { navTransition(density) },
                             label = "tab",
-                        ) { ScreenBody(it, padding, gated) }
+                        ) { ScreenUnit(it, tabsBelow, showSnackbar = isTarget && i == slot && it.route == kept.screen.route, gated) }
                     }
                 }
             }
