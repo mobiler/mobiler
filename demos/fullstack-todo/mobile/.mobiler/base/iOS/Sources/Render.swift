@@ -1483,9 +1483,8 @@ private struct ScaffoldView: View {
     @State private var unitWidth: CGFloat = 390
     // Reduce Motion: every route change crossfades, as UIKit's does.
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    // Remember the depth of the previous route so a route change knows its
-    // direction (push vs pop). Updated after each route settles.
-    @State private var prevDepth: UInt32 = 0
+    // Which way the current route change goes, read by every screen's transition when it starts (NavPush).
+    @State private var navDir = NavDirection()
     // Regular width (iPad / large landscape) swaps the bottom tab-bar for a side rail.
     @Environment(\.horizontalSizeClass) private var hSize
     // The live scheme around the scaffold: the OS's under `.system` (no preferredColorScheme then).
@@ -1515,14 +1514,15 @@ private struct ScaffoldView: View {
         // bottom bar, FAB) or a TabbedUnit (the tab bar, glass capsule or rail beside its kept slots). Every
         // screen with tabs shares TabSlots.key, so a tab switch happens inside TabSlots, at once (ADR-0058).
         // The deeper screen is drawn on top, so a push covers and a pop uncovers.
+        let _ = navDir.update(route: route, depth: depth, reduce: reduceMotion)
         let screen = TabScreen(
             content: content, refreshing: refreshing, onRefresh: onRefresh, route: route, sheet: sheet,
             bottomBar: bottomBar, title: title, back: back, fab: fab, depth: depth
         )
         ZStack {
-            if let slot = tabSlotOf(tabs) {
+            if !tabs.isEmpty {
                 TabbedUnit(
-                    tabs: tabs, slot: slot, useRail: hSize == .regular, iosGlassTabs: iosGlassTabs,
+                    tabs: tabs, slot: tabSlotOf(tabs), useRail: hSize == .regular, iosGlassTabs: iosGlassTabs,
                     screen: screen, theme: theme, transition: navTransition, send: send
                 )
                 .id(TabSlots.key)
@@ -1571,8 +1571,6 @@ private struct ScaffoldView: View {
                 }
             }
         )
-        // After each route settles, record its depth for the next transition.
-        .task(id: route) { prevDepth = depth }
         // cx.snackbar draws inside a scaffold; count the ones on screen (see SnackbarHost.hosts).
         .onAppear { SnackbarHost.shared.hosts += 1 }
         .onDisappear {
@@ -1619,19 +1617,46 @@ private struct ScaffoldView: View {
     /// old one moves a third toward the leading edge under a light dim; a pop is the reverse. A lateral move,
     /// or any move with Reduce Motion on, crossfades.
     private var navTransition: AnyTransition {
-        if reduceMotion || depth == prevDepth { return .opacity }
-        let w = unitWidth
-        let still = NavShift(x: 0, dim: 0)
-        if depth > prevDepth {
-            return .asymmetric(
-                insertion: .modifier(active: NavShift(x: w, dim: 0), identity: still),
-                removal: .modifier(active: NavShift(x: -w / 3, dim: 0.1), identity: still)
-            )
-        }
-        return .asymmetric(
-            insertion: .modifier(active: NavShift(x: -w / 3, dim: 0.1), identity: still),
-            removal: .modifier(active: NavShift(x: w, dim: 0), identity: still)
-        )
+        AnyTransition(NavPush(dir: navDir, width: unitWidth))
+    }
+}
+
+/// Which way the current route change goes (ADR-0076). SwiftUI removes a screen with the transition of its last
+/// render, made while nothing moved, so NavPush reads the direction from here when its phase changes instead of
+/// carrying one baked in at rest. It changes only when the route does.
+private final class NavDirection {
+    private(set) var push = true
+    private(set) var lateral = true
+    private var route: String?
+    private var depth: UInt32 = 0
+
+    func update(route: String, depth: UInt32, reduce: Bool) {
+        guard route != self.route else { return }
+        push = depth > self.depth
+        lateral = reduce || depth == self.depth || self.route == nil
+        self.route = route
+        self.depth = depth
+    }
+}
+
+/// The navigation push as an iOS 17 Transition (ADR-0076). The deeper screen (pushed in, or popped out) moves a
+/// full width from the trailing edge; the shallower one moves a third toward the leading edge under the dim. A
+/// lateral move crossfades.
+private struct NavPush: Transition {
+    let dir: NavDirection
+    let width: CGFloat
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        let moving = !phase.isIdentity
+        let lateral = dir.lateral
+        // Push: the screen appearing is the deeper one; pop: the one leaving is.
+        let deeper = dir.push == (phase == .willAppear)
+        return content
+            .modifier(NavShift(
+                x: !moving || lateral ? 0 : (deeper ? width : -width / 3),
+                dim: !moving || lateral || deeper ? 0 : 0.1
+            ))
+            .opacity(moving && lateral ? 0 : 1)
     }
 }
 
@@ -1756,10 +1781,11 @@ private struct ScreenUnit: View {
 
 /// A screen with tabs as a unit (ADR-0076): the tab bar, glass capsule or rail beside its kept slots
 /// (ADR-0058). It moves whole when the other side of a push/pop has no tabs, and stays put for a push inside
-/// a tab, which happens in the slot.
+/// a tab, which happens in the slot. With no tab (or not one) selected there are no kept slots: the screen is
+/// shown beside the tabs on its own.
 private struct TabbedUnit: View {
     let tabs: [SharedTypes.Tab]
-    let slot: Int
+    let slot: Int?
     let useRail: Bool
     let iosGlassTabs: Bool
     let screen: TabScreen
@@ -1777,14 +1803,23 @@ private struct TabbedUnit: View {
         let floating = iosGlassTabs && !useRail
         HStack(spacing: 0) {
             if useRail {
-                navRail
-                Divider()
+                // Opaque and on top: a push inside the tab slides the slot's screens under the rail.
+                HStack(spacing: 0) {
+                    navRail
+                    Divider()
+                }
+                .zIndex(1)
             }
             VStack(spacing: 0) {
-                TabSlots(
-                    screen: screen, slot: slot, tabCount: tabs.count, transition: transition,
-                    glass: floating ? glassBarHeight : nil, iosGlassTabs: iosGlassTabs, theme: theme, send: send
-                )
+                if let slot = slot {
+                    TabSlots(
+                        screen: screen, slot: slot, tabCount: tabs.count, transition: transition,
+                        glass: floating ? glassBarHeight : nil, iosGlassTabs: iosGlassTabs, theme: theme, send: send
+                    )
+                } else {
+                    ScreenUnit(screen: screen, glass: floating ? glassBarHeight : nil, iosGlassTabs: iosGlassTabs, theme: theme, send: send)
+                        .id(screen.route)
+                }
                 if !useRail && !floating {
                     PaletteDivider()
                     tabButtons
@@ -1864,7 +1899,7 @@ private struct TabbedUnit: View {
         .padding(.vertical, 12)
         .padding(.horizontal, 8)
         .frame(width: 220)
-        .background(role(pal?.surfaceBar, else: .clear))
+        .background(role(pal?.surfaceBar, else: Color(.systemBackground)).ignoresSafeArea())
     }
 
     // ADR-0050: a tab's badge — palette error_fill / on_error_fill, else red on white. The mark is hidden from
@@ -2041,6 +2076,8 @@ private struct TabSlots: View {
                 // A hardware keyboard or Full Keyboard Access moves focus without a touch.
                 .disabled(!shown)
                 .accessibilityHidden(!shown)
+                // Only the shown slot places the snackbar: a hidden one may share its route (same title).
+                .transformPreference(SnackbarSpotKey.self) { if !shown { $0 = [:] } }
             }
         }
         // A tab switch shows the other slot at once: no fade, no slide.

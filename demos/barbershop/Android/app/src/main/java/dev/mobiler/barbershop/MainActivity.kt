@@ -1608,7 +1608,9 @@ fun Render(widget: Widget, send: (Action) -> Unit) {
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(sheet.title, style = activeTheme?.typeScale?.headline?.let { scaled(it, MaterialTheme.typography.titleLarge, true) } ?: MaterialTheme.typography.titleLarge)
-                            CompositionLocalProvider(LocalSwipeCover provides BottomSheetDefaults.ContainerColor) { Render(sheet.child, send) }
+                            NoStretchOverWebView(sheet.child) {
+                                CompositionLocalProvider(LocalSwipeCover provides BottomSheetDefaults.ContainerColor) { Render(sheet.child, send) }
+                            }
                         }
                     }
                 }
@@ -1640,8 +1642,7 @@ fun Render(widget: Widget, send: (Action) -> Unit) {
                 ) { screen ->
                     // Only the screen being navigated to composes the one snackbar host.
                     val isTarget = navKey(screen) == navKey(widget)
-                    val slot = tabSlotOf(screen)
-                    if (slot != null) TabbedUnit(screen, slot, wide, isTarget, send) else ScreenUnit(screen, tabsBelow = false, showSnackbar = isTarget, send)
+                    if (screen.tabs.isNotEmpty()) TabbedUnit(screen, tabSlotOf(screen), wide, isTarget, send) else ScreenUnit(screen, tabsBelow = false, showSnackbar = isTarget, send)
                 }
             }
         }
@@ -2392,8 +2393,9 @@ internal fun navMotion(fromDepth: UInt, toDepth: UInt, webView: Boolean): NavMot
     }
 }
 
-/** The content key of a route transition: every screen with tabs shares one, so a tab switch happens in TabSlots. */
-private fun navKey(s: Widget.Scaffold): String = if (tabSlotOf(s) != null) TABS_KEY else s.route
+/** The content key of a route transition: every screen with tabs shares one, so a tab switch happens in TabSlots
+ *  and the tab bar stays put, even on a screen with no tab (or not one) selected. */
+private fun navKey(s: Widget.Scaffold): String = if (s.tabs.isNotEmpty()) TABS_KEY else s.route
 
 /** A route transition built from [navMotion]. A tab switch never comes here: it happens inside TabSlots, at once. */
 private fun AnimatedContentTransitionScope<Widget.Scaffold>.navTransition(density: androidx.compose.ui.unit.Density): ContentTransform {
@@ -2493,9 +2495,10 @@ private fun ScreenUnit(screen: Widget.Scaffold, tabsBelow: Boolean, showSnackbar
 
 /** A screen with tabs as a unit (ADR-0076): the tab bar (phone) or navigation rail (wide) beside its kept slots
  *  (ADR-0057). It moves whole when the other side of a push/pop has no tabs, and stays put for a push inside a
- *  tab, which happens in the slot. */
+ *  tab, which happens in the slot. With no tab (or not one) selected there are no kept slots: the screen is
+ *  shown beside the tabs on its own. */
 @Composable
-private fun TabbedUnit(screen: Widget.Scaffold, slot: Int, wide: Boolean, isTarget: Boolean, send: (Action) -> Unit) {
+private fun TabbedUnit(screen: Widget.Scaffold, slot: Int?, wide: Boolean, isTarget: Boolean, send: (Action) -> Unit) {
     val widget = screen
     // The tabs' measured height, system bar inset included (like the keyboard's); until measured, M3's 80dp bar
     // plus that inset, so a first frame with the keyboard up is right.
@@ -2520,7 +2523,11 @@ private fun TabbedUnit(screen: Widget.Scaffold, slot: Int, wide: Boolean, isTarg
             // The slots end above the tabs: their insets (system bar, keyboard) count the tabs as consumed.
             val tabsInset = if (wide) Modifier else Modifier.consumeWindowInsets(PaddingValues(bottom = with(density) { tabsHeight.toDp() }))
             Box(modifier = Modifier.weight(1f).fillMaxWidth().then(tabsInset)) {
-                TabSlots(screen, slot, tabsBelow = !wide, isTarget = isTarget, send = send)
+                if (slot != null) {
+                    TabSlots(screen, slot, tabsBelow = !wide, isTarget = isTarget, send = send)
+                } else {
+                    key(screen.route) { ScreenUnit(screen, tabsBelow = !wide, showSnackbar = isTarget, send) }
+                }
             }
             if (!wide) {
                 NavigationBar(Modifier.onSizeChanged { tabsHeight = it.height }) {
@@ -2545,7 +2552,9 @@ private fun TabbedUnit(screen: Widget.Scaffold, slot: Int, wide: Boolean, isTarg
  *  So a screen holding a WebView doesn't stretch at its edges: it stops, as before Android 12. */
 @Composable
 private fun NoStretchOverWebView(w: Widget, content: @Composable () -> Unit) {
-    if (holdsWebView(w)) CompositionLocalProvider(LocalOverscrollFactory provides null, content = content) else content()
+    // One call site, so a WebView appearing or going doesn't rebuild the screen under it.
+    val webView = remember(w) { holdsWebView(w) }
+    CompositionLocalProvider(LocalOverscrollFactory provides if (webView) null else LocalOverscrollFactory.current, content = content)
 }
 
 /** One screen's scrollable body under the Scaffold's bars (`padding`), never stretched over a WebView. */

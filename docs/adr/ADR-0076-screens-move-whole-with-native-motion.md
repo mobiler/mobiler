@@ -80,14 +80,20 @@ Option A, with native motion per platform:
   values live in the pure `navMotion()`, so they are unit-tested.
 - **iOS:** the navigation push, `.easeOut(0.35)`. The incoming slides in from the trailing edge on top, opaque. The
   outgoing moves a third toward the leading edge under a 10% black dim. A pop is the reverse, with the deeper
-  screen on top (`zIndex(depth)`). A lateral move, or any move under Reduce Motion, crossfades.
+  screen on top (`zIndex(depth)`). A lateral move, or any move under Reduce Motion, crossfades. SwiftUI removes a
+  view with the transition of its last render, made while nothing moved, so the direction is not baked into the
+  view: `NavPush` (an iOS 17 `Transition`) reads it from a shared `NavDirection`, set once per route change, when
+  its phase changes.
 - **The tab bar and rail belong to the tabbed unit.** They move with it when the other side has no tabs (as iOS's
-  `hidesBottomBarWhenPushed`), and stay put for a push inside a tab, which animates in the slot.
+  `hidesBottomBarWhenPushed`), and stay put for a push inside a tab, which animates in the slot. Every screen with
+  tabs is a tabbed unit, even with no tab (or not one) selected: it then shows its screen beside the tabs, with no
+  kept slots. On iOS the rail is opaque and drawn over the slot, so an in-tab push slides under it.
 - **One snackbar:**
   - Android composes its `SnackbarHost` only in the target unit's `Scaffold`, so M3 still places it above that
     screen's bottom bar and FAB.
   - iOS draws `SnackbarView` once on `ScaffoldView`, placed over the current screen's body through
-    `SnackbarSpotKey` anchors keyed by route.
+    `SnackbarSpotKey` anchors keyed by route. Only the shown tab slot publishes its anchor. The anchor follows the
+    current screen, so during a push the snackbar arrives with it.
 
 ADR-0057/0058 stay in force: the slot cache, hidden-slot gating, focus and `keptWhenHidden` are unchanged, and a
 tab switch is still instant. Their "push/pop inside a tab keeps the existing slide" described the motion of the
@@ -105,6 +111,18 @@ template shells (one at a time, restored after each), and it failed every time:
   `.transition(navTransition) must sit on a ScreenUnit or TabbedUnit`.
 - (e) `reduceMotion` was dropped from iOS's `navTransition` → `navTransition must honour Reduce Motion`.
 
+After the final review, the test gained assertions, each broken on purpose in the template (one at a time,
+restored after each) and seen failing:
+
+- (f) `delayMillis = m.inFadeDelayMs` → `0` → `the incoming fade must wait inFadeDelayMs`.
+- (g) A `fadeIn()` added to the full-width slide → `the full-width (WebView) slide must not fade`.
+- (h) Android `navKey` back to `tabSlotOf(s) != null` → `every screen with tabs must share the tabbed key`.
+- (i) iOS `if !tabs.isEmpty` back to `if tabSlotOf(tabs) != nil` → `every screen with tabs must go to TabbedUnit`.
+- (j) The rail's `.zIndex(1)` removed → `the rail must be drawn over the moving slot`.
+- (k) The hidden slot's `transformPreference(SnackbarSpotKey.self)` removed → `a hidden slot must not place the
+  snackbar`.
+- (l) iOS `navTransition` back to a plain `.opacity` → `navTransition must be the NavPush transition`.
+
 `NavMotionTest` was seen failing first (no `navMotion`), then passing 5/5.
 
 ## 5. Consequences (Positive and Negative Predictions)
@@ -113,8 +131,8 @@ template shells (one at a time, restored after each), and it failed every time:
 - **Positive:** each screen keeps its own keyboard and inset layout during a transition, so no padding jumps.
 - **Negative:** each screen now has its own M3 `Scaffold` (Android) and its own opaque background (both shells).
   During a transition two screens are composed with their bars, slightly more work than one body.
-- **Negative:** iOS's direction comes from `prevDepth` as before. If SwiftUI applied a removed view's transition
-  from a stale render, a pop could fade instead of slide. The TestFlight check covers this.
+- **Negative:** iOS's pop direction relies on SwiftUI evaluating a removed view's `Transition` body when its phase
+  changes (so it reads the current `NavDirection`). The TestFlight check of a pop covers this.
 - **Negative:** offsets are not mirrored for right-to-left layouts, on either shell (as before).
 - **Negative:** no interactive back preview (Android predictive back, an iOS edge-swipe that tracks the finger).
   The edge swipe still fires `back` on release.

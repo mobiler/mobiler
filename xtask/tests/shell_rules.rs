@@ -43,14 +43,17 @@ fn android_never_stretches_a_screen_holding_a_webview() {
         let guard = kotlin_fn(&src, "NoStretchOverWebView");
         assert!(guard.contains("holdsWebView("), "{path}: NoStretchOverWebView must check holdsWebView");
         assert!(
-            guard.contains("LocalOverscrollFactory provides null"),
+            guard.contains("LocalOverscrollFactory provides if (") && guard.contains("null else LocalOverscrollFactory.current"),
             "{path}: NoStretchOverWebView must turn overscroll off"
         );
+        // One call site for the content: a WebView appearing must not rebuild the screen under it.
+        assert_eq!(guard.matches("content").count(), 3, "{path}: NoStretchOverWebView must call its content from one place");
         assert_eq!(
-            src.matches("LocalOverscrollFactory provides null").count(),
+            src.matches("LocalOverscrollFactory provides").count(),
             1,
             "{path}: overscroll is turned off only in NoStretchOverWebView"
         );
+        assert!(src.contains("NoStretchOverWebView(sheet.child)"), "{path}: a sheet must go through NoStretchOverWebView");
         assert!(
             kotlin_fn(&src, "ScreenBody").contains("NoStretchOverWebView(screen)"),
             "{path}: ScreenBody must go through NoStretchOverWebView"
